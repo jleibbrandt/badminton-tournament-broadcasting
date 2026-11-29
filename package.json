@@ -1,34 +1,27 @@
 {
-  "name": "badminton-tournament-software",
-  "version": "1.0.0",
-  "description": "Your app description",
-  "main": "electron.js",
+  "name": "badminton-scoreboard",
+  "version": "2.0.0",
+  "description": "Offline badminton tournament software with a broadcast scoreboard for OBS and TV, served from one small executable.",
+  "private": true,
+  "type": "module",
   "scripts": {
-    "start": "electron .",
-    "build": "pnpm run build:backend && pnpm run build:frontend && electron-builder --win",
-    "build:backend": "cd packages/backend && pnpm install && pnpm run build && cd ../..",
-    "build:frontend": "cd packages/frontend && pnpm install && pnpm run build && cd ../.."
+    "dev": "bun scripts/gen-flags.ts && bun --hot src/server/main.ts --no-open",
+    "start": "bun scripts/gen-flags.ts && bun src/server/main.ts",
+    "test": "bun test",
+    "typecheck": "bun scripts/gen-flags.ts && tsc --noEmit",
+    "build": "bun scripts/build.ts",
+    "build:win": "bun scripts/build.ts bun-windows-x64",
+    "build:mac": "bun scripts/build.ts bun-darwin-arm64"
   },
-  "build": {
-    "productName": "Badminton Tournament Software",
-    "files": [
-      "packages/backend/dist/**/*",
-      "packages/frontend/dist/**/*",
-      "electron.js",
-      "installer/node-v20.14.0-x64.msi"
-    ],
-    "directories": {
-      "buildResources": "build"
-    },
-    "win": {
-      "target": [
-        "nsis"
-      ]
-    }
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "electron": "^30.0.8",
-    "electron-builder": "^24.13.3",
-    "pkg": "^5.8.1"
+    "@types/bun": "latest",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "flag-icons": "^7.2.3",
+    "typescript": "^5.6.0"
   }
 }

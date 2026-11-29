@@ -1,0 +1,147 @@
+/* Broadcast score bug in the style used on badminton tour coverage: white
+   name plates, dark cells for finished games, a red cell for the live score.
+   Everything is sized in em so the whole graphic scales from one font-size. */
+:root {
+  --plate: #ffffff;
+  --ink: #141414;
+  --cell: #1f1f1f;
+  --live: #d6001c;
+}
+
+html,
+body {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+.stage {
+  display: inline-block;
+  padding: 1em;
+  font-family: "Arial Narrow", "Roboto Condensed", "Segoe UI", Arial, sans-serif;
+  font-size: 16px;
+}
+
+.stage.tv {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100vw;
+  height: 100vh;
+  box-sizing: border-box;
+  background: #000;
+  font-size: min(4.2vw, 11vh);
+}
+
+.board {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.caption {
+  padding: 0.25em 0.7em;
+  background: var(--cell);
+  color: #fff;
+  font-size: 0.62em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.caption:empty {
+  display: none;
+}
+
+.row {
+  display: flex;
+  align-items: stretch;
+  min-width: 17em;
+  background: var(--plate);
+  color: var(--ink);
+}
+
+.row + .row {
+  border-top: 0.06em solid #c9c9c9;
+}
+
+.players {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0.3em 0.6em;
+}
+
+.player {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  height: 1.35em;
+}
+
+.flag {
+  width: 1.4em;
+  flex: none;
+}
+
+.flag img {
+  display: block;
+  width: 1.4em;
+  height: 1.05em;
+  object-fit: cover;
+  outline: 0.04em solid rgba(0, 0, 0, 0.2);
+}
+
+.name {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.serve {
+  align-self: center;
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: 0.6em;
+  border-radius: 50%;
+  flex: none;
+}
+
+.serve.on {
+  background: var(--live);
+}
+
+.game {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.9em;
+  background: var(--cell);
+  color: #fff;
+  font-size: 1.15em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border-left: 0.05em solid #3a3a3a;
+}
+
+.game.lost {
+  color: #9a9a9a;
+}
+
+.game.live {
+  background: var(--live);
+  border-left-color: var(--live);
+}
+
+.note {
+  padding: 0.25em 0.7em;
+  background: var(--live);
+  color: #fff;
+  font-size: 0.62em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
