@@ -121,3 +121,9 @@ Building on Windows itself (`bun run build`) also embeds the icon in the `.exe`.
 A match is stored as its settings plus the list of actions taken. The score,
 server and service courts are worked out by replaying those actions, which is
 what makes undo reliable.
+
+## License
+
+[MIT](LICENSE). Free to use, change and share, including commercially, as long
+as the copyright notice and licence text stay with any copy. The bundled flag
+images come from [flag-icons](https://github.com/lipis/flag-icons), also MIT.
