@@ -1,0 +1,501 @@
+/* The whole-picture graphics output. Sizes are in vw so the layout is the
+   same at any output resolution; 1vw is 19.2px on a 1920-wide picture. */
+.frame {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  font-family: "Arial Narrow", "Roboto Condensed", "Segoe UI", Arial, sans-serif;
+  color: var(--ink);
+}
+
+/* The camera feed fills the picture behind everything else. */
+.feed {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+}
+
+.feed.on {
+  opacity: 1;
+}
+
+/* Every graphic fades in when it goes on air and fades out when it comes
+   off; the fade-out time matches OUT_MS in graphics.tsx. */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* A backdrop for previewing in a browser tab, where there is no picture behind. */
+.frame.preview {
+  background: #3a4a42 linear-gradient(160deg, #47594f, #2c3833);
+}
+
+/* Score bug, top left inside the safe area */
+
+.bug-slot {
+  position: absolute;
+  top: 3.2vw;
+  left: 3.6vw;
+  font-size: 1.25vw;
+  animation: fade-in 0.5s ease both;
+}
+
+/* Full-screen graphics */
+
+.panel-slot {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  animation: fade-in 0.5s ease both;
+}
+
+.panel-slot.kind-versus,
+.panel-slot.kind-next,
+.panel-slot.kind-result {
+  align-items: flex-end;
+  padding-bottom: 6vw;
+}
+
+.panel-slot.kind-bracket {
+  align-items: center;
+}
+
+.g-flags {
+  display: inline-flex;
+  gap: 0.3em;
+  flex: none;
+}
+
+.g-flags img {
+  display: block;
+  width: 1.5em;
+  height: 1.1em;
+  object-fit: cover;
+  outline: 0.04em solid rgba(0, 0, 0, 0.2);
+}
+
+.card-caption {
+  align-self: flex-start;
+  padding: 0.5vw 1.2vw;
+  background: var(--cell);
+  color: #fff;
+  font-size: 1.05vw;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* Match intro and result card */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  width: 74vw;
+}
+
+/* Centred, clear of the portraits that rise above the card at either end. */
+.card .card-caption {
+  align-self: center;
+}
+
+.card-body {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: stretch;
+  background: var(--plate);
+  box-shadow: 0 0.4vw 1.6vw rgba(0, 0, 0, 0.35);
+}
+
+.card-side {
+  display: flex;
+  align-items: center;
+  gap: 1.2vw;
+  min-height: 9vw;
+  padding: 1.2vw 1.8vw;
+  font-size: 2.1vw;
+}
+
+.card-side.side-1 {
+  flex-direction: row-reverse;
+  text-align: right;
+}
+
+.card-names {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2vw;
+  font-weight: 700;
+  line-height: 1.15;
+  text-transform: uppercase;
+}
+
+.card-side.winner .card-names {
+  color: var(--live);
+}
+
+.portraits {
+  display: flex;
+  gap: 0.6vw;
+  align-self: stretch;
+  /* Portraits stand taller than the card, rising above its top edge. */
+  margin-top: -5vw;
+  margin-bottom: -1.2vw;
+}
+
+.portraits img {
+  display: block;
+  height: 15vw;
+  width: 10.5vw;
+  object-fit: cover;
+  object-position: top center;
+}
+
+.card-middle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 9vw;
+  padding: 0 1.2vw;
+  background: var(--cell);
+  color: #fff;
+}
+
+.vs {
+  font-size: 2.2vw;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.card-games {
+  display: flex;
+  gap: 1.4vw;
+}
+
+.card-game {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5vw;
+  font-size: 2.6vw;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #9a9a9a;
+}
+
+.card-game .won {
+  color: #fff;
+}
+
+/* Bracket.
+   A dark board with one column per round. Matches are white plates with the
+   game scores in dark cells, as on the score bug, and thin lines carry each
+   pair of matches into the next round. */
+
+.bracket-panel {
+  --gap: 2.4vw;
+  --line: 0.12vw solid rgba(255, 255, 255, 0.4);
+  /* Softer than the pure white of the score bug: a whole board of white
+     plates is glaring, so these are a light grey with rounded corners. */
+  --card: #d8dce1;
+  --card-ink: #15181c;
+  --card-rule: #b9bfc7;
+  --radius: 0.45vw;
+  display: flex;
+  flex-direction: column;
+  width: 90vw;
+  background: rgba(16, 19, 24, 0.94);
+  border-radius: 1vw;
+  box-shadow: 0 0.6vw 2.4vw rgba(0, 0, 0, 0.45);
+}
+
+.bk-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2vw;
+  padding: 1.3vw 2vw 0;
+  color: #fff;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.bk-event {
+  /* A short red bar beside the title carries the accent colour. */
+  padding-left: 0.8vw;
+  border-left: 0.4vw solid var(--live);
+  border-radius: 0.1vw;
+  font-size: 1.9vw;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.03em;
+}
+
+.bk-tournament {
+  font-size: 1vw;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.bk-rounds {
+  display: flex;
+  gap: var(--gap);
+  padding: 1vw 2vw 1.6vw;
+}
+
+.bk-round {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bk-round-name {
+  margin-bottom: 0.7vw;
+  padding-bottom: 0.4vw;
+  border-bottom: 0.12vw solid rgba(255, 255, 255, 0.22);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 0.9vw;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.bk-matches {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Slots share the column's height equally and touch each other, which is what
+   lets the joining lines of neighbouring slots meet. */
+.bk-slot {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 0.3vw 0;
+}
+
+/* From a match across to the middle of the gap, then towards its partner:
+   the upper match of a pair turns down, the lower one turns up. */
+.bk-slot.joins::after {
+  content: "";
+  position: absolute;
+  left: 100%;
+  width: calc(var(--gap) / 2);
+  height: 50%;
+  border-right: var(--line);
+}
+
+.bk-slot.joins:nth-child(odd)::after {
+  top: 50%;
+  border-top: var(--line);
+}
+
+.bk-slot.joins:nth-child(even)::after {
+  bottom: 50%;
+  border-bottom: var(--line);
+}
+
+/* And from the middle of the gap into the next round's match. */
+.bk-slot.joined::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  width: calc(var(--gap) / 2);
+  border-top: var(--line);
+}
+
+.bk-match {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  background: var(--card);
+  color: var(--card-ink);
+  border-radius: var(--radius);
+  font-size: 1.05vw;
+  box-shadow: 0 0.15vw 0.5vw rgba(0, 0, 0, 0.3);
+}
+
+/* A match nobody has reached yet is an outline, not an empty white box. */
+.bk-match.waiting {
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 0.08vw rgba(255, 255, 255, 0.18);
+}
+
+.bk-match.live {
+  box-shadow: 0 0 0 0.22vw var(--live), 0 0.15vw 0.5vw rgba(0, 0, 0, 0.35);
+}
+
+.bk-live {
+  position: absolute;
+  right: 0.6vw;
+  bottom: 100%;
+  padding: 0.1vw 0.5vw;
+  border-radius: 0.25vw 0.25vw 0 0;
+  background: var(--live);
+  color: #fff;
+  font-size: 0.62em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.bk-side {
+  display: flex;
+  align-items: stretch;
+  gap: 0.6vw;
+  height: 2.05vw;
+  padding-left: 1vw;
+  /* Each row clips to the card's rounded corners, so the score cells and the
+     winner's bar follow the curve. */
+  overflow: hidden;
+}
+
+.bk-side:first-of-type {
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.bk-side:last-of-type {
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.bk-side + .bk-side {
+  border-top: 0.06vw solid var(--card-rule);
+}
+
+.bk-match.waiting .bk-side + .bk-side {
+  border-top-color: rgba(255, 255, 255, 0.16);
+}
+
+/* The winner is marked by a red bar down the left edge of their row. */
+.bk-side.won {
+  box-shadow: inset 0.3vw 0 0 var(--live);
+}
+
+/* In a finished match the loser steps back. */
+.bk-match.decided .bk-side:not(.won) .bk-name {
+  color: #6c737c;
+}
+
+/* Keeps names lined up when an entry has no flag. */
+.bk-side .g-flags {
+  align-self: center;
+  min-width: 1.5em;
+}
+
+.bk-name {
+  flex: 1;
+  align-self: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: uppercase;
+}
+
+.bk-side.won .bk-name {
+  font-weight: 700;
+}
+
+.bk-seed {
+  font-size: 0.82em;
+  font-weight: 400;
+  color: #68707a;
+}
+
+.bk-scores {
+  display: flex;
+}
+
+.bk-scores span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.8em;
+  background: #23272e;
+  color: #8a9099;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border-left: 0.05vw solid #3b414a;
+}
+
+.bk-side.won .bk-scores span {
+  color: #fff;
+}
+
+/* Sixteen matches in the first column: smaller type and tighter rows. */
+.bracket-panel.compact {
+  --gap: 1.6vw;
+  width: 95vw;
+}
+
+.compact .bk-head {
+  padding: 0.7vw 1.4vw 0;
+}
+
+.compact .bk-event {
+  font-size: 1.5vw;
+}
+
+.compact .bk-rounds {
+  padding: 0.6vw 1.4vw 1vw;
+}
+
+.compact .bk-round-name {
+  margin-bottom: 0.3vw;
+  padding-bottom: 0.3vw;
+  font-size: 0.78vw;
+}
+
+.compact .bk-slot {
+  padding: 0.14vw 0;
+}
+
+.compact .bk-match {
+  font-size: 0.8vw;
+}
+
+.bracket-panel.compact {
+  --radius: 0.3vw;
+}
+
+.compact .bk-side {
+  gap: 0.4vw;
+  height: 1.27vw;
+  padding-left: 0.75vw;
+}
+
+.compact .bk-side.won {
+  box-shadow: inset 0.22vw 0 0 var(--live);
+}
+
+/* Coming off air. Declared after the slots' own fade-in so it replaces it. */
+.bug-slot.out,
+.panel-slot.out {
+  animation: fade-out 0.5s ease both;
+}
+
+/* Still graphics for anyone who has asked their system to reduce motion. */
+@media (prefers-reduced-motion: reduce) {
+  .bug-slot,
+  .panel-slot {
+    animation: none;
+  }
+}

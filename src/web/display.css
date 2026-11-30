@@ -22,24 +22,15 @@ body {
   font-size: 16px;
 }
 
-.stage.tv {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100vw;
-  height: 100vh;
-  box-sizing: border-box;
-  background: #000;
-  font-size: min(4.2vw, 11vh);
-}
-
 .board {
   display: inline-flex;
   flex-direction: column;
-  align-items: flex-start;
+  /* Both player rows are as wide as the wider one; the caption and note hug their text. */
+  align-items: stretch;
 }
 
 .caption {
+  align-self: flex-start;
   padding: 0.25em 0.7em;
   background: var(--cell);
   color: #fff;
@@ -137,6 +128,7 @@ body {
 }
 
 .note {
+  align-self: flex-start;
   padding: 0.25em 0.7em;
   background: var(--live);
   color: #fff;
@@ -144,4 +136,136 @@ body {
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+/* ---- TV scoreboard: fills the screen; sizes are in vw and vh so it
+   stretches to whatever screen it is shown on. ---- */
+
+.tv-board {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-rows: 13vh 1fr 1fr;
+  /* One column exactly as wide as the screen, however long the names are. */
+  grid-template-columns: minmax(0, 1fr);
+  background: #0d0d0d;
+  color: #fff;
+  font-family: "Arial Narrow", "Roboto Condensed", "Segoe UI", Arial, sans-serif;
+}
+
+.tv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3vw;
+  padding: 0 3vw;
+  background: var(--cell);
+  font-size: 4.6vh;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.tv-status {
+  padding: 0.6vh 1.6vw;
+  background: var(--live);
+}
+
+.tv-empty {
+  grid-row: 2 / 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 8vh;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #777;
+}
+
+.tv-row {
+  display: flex;
+  align-items: stretch;
+  min-height: 0;
+  background: var(--plate);
+  color: var(--ink);
+}
+
+.tv-row + .tv-row {
+  border-top: 0.6vh solid #0d0d0d;
+}
+
+.tv-flags {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1.2vh;
+  width: 13vw;
+  padding-left: 3vw;
+}
+
+.tv-flags img {
+  display: block;
+  width: 8vw;
+  height: 6vw;
+  max-height: 16vh;
+  object-fit: cover;
+  outline: 0.1vw solid rgba(0, 0, 0, 0.25);
+}
+
+.tv-names {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  font-weight: 700;
+  line-height: 1.12;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.tv-row.winner .tv-names {
+  color: var(--live);
+}
+
+.tv-serve {
+  flex: none;
+  align-self: center;
+  width: 3.4vh;
+  height: 3.4vh;
+  margin: 0 1.6vw;
+  border-radius: 50%;
+}
+
+.tv-serve.on {
+  background: var(--live);
+}
+
+.tv-game {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 10vw;
+  background: var(--cell);
+  color: #fff;
+  font-size: 15vh;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border-left: 0.2vw solid #3a3a3a;
+}
+
+.tv-game.lost {
+  color: #8f8f8f;
+}
+
+.tv-game.live {
+  width: 16vw;
+  background: var(--live);
+  border-left-color: var(--live);
+  font-size: 26vh;
 }

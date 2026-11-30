@@ -4,21 +4,38 @@ import type { BunRequest, ServerWebSocket } from "bun";
 import { networkInterfaces } from "node:os";
 import app from "../web/app.html";
 import display from "../web/display.html";
+import graphics from "../web/graphics.html";
 import {
   QUICK,
   type AppMessage,
+  type AppSettings,
+  type CourtCommand,
+  type CourtError,
+  type CourtTime,
+  DEFAULT_SETTINGS,
   type CourtMessage,
   type DocMessage,
   type Info,
+  type MediaConfig,
+  type VideoMessage,
 } from "../shared/protocol";
-import { applyCommand, newMatch, type Match } from "../shared/scoring";
+import { applyCommand, deriveView, newMatch, type Match } from "../shared/scoring";
 import { convertBwfDraw, type BwfPayload } from "../shared/bwf";
 import {
   applyTournamentCommand,
+  bracketAround,
+  BUG_MODES,
+  courtGraphics,
   courtMatch,
+  entryName,
   fillQualifiers,
+  nextForCourt,
   newTournament,
+  resolvePanel,
   toScoringMatch,
+  type BugMode,
+  type Panel,
+  type PanelView,
   type TCommand,
   type Tournament,
 } from "../shared/tournament";
@@ -27,11 +44,15 @@ import {
   deleteTournament,
   getSetting,
   listTournaments,
+  loadPhoto,
   loadTournament,
+  savePhoto,
   saveTournament,
   setSetting,
 } from "./db";
 import { FLAGS } from "./flags.generated";
+import { audioDevices, ffmpegPath, Stream } from "./media";
+import { cleanMedia } from "./mediaformat";
 import { openAppWindow } from "./window";
 
 const PORT = Number(process.env.PORT ?? 3001);
@@ -40,7 +61,10 @@ const production = process.env.NODE_ENV === "production";
 const localUrl = `http://localhost:${PORT}`;
 const shouldOpen = !process.argv.includes("--no-open");
 
-type Subscription = { kind: "doc"; id: string } | { kind: "court"; court: number };
+type Subscription =
+  | { kind: "doc"; id: string }
+  | { kind: "court"; court: number }
+  | { kind: "video"; court: number };
 type Socket = ServerWebSocket<Subscription>;
 
 // ------------------------------------------------------------------ state
@@ -48,6 +72,32 @@ type Socket = ServerWebSocket<Subscription>;
 /** Tournaments that have been opened since start-up. */
 const open = new Map<string, Tournament>();
 let quick: Match = getSetting<Match>("quick") ?? newMatch();
+
+const MAX_COURTS = 32;
+const validCourt = (value: unknown): number | null => {
+  const court = Math.trunc(Number(value));
+  return court >= 1 && court <= MAX_COURTS ? court : null;
+};
+
+function cleanSettings(input: Partial<AppSettings> | null): AppSettings {
+  const courts = (Array.isArray(input?.broadcastCourts) ? input.broadcastCourts : [])
+    .map(validCourt)
+    .filter((court): court is number => court !== null);
+  const unique = [...new Set(courts)].sort((a, b) => a - b).slice(0, 8);
+  const flag = (value: unknown, fallback: boolean) => (typeof value === "boolean" ? value : fallback);
+  const seconds = Math.trunc(Number(input?.resultSeconds));
+  return {
+    broadcastCourts: unique.length ? unique : [1],
+    autoGraphics: flag(input?.autoGraphics, DEFAULT_SETTINGS.autoGraphics),
+    resultSeconds: seconds >= 3 && seconds <= 300 ? seconds : DEFAULT_SETTINGS.resultSeconds,
+    umpireCanStart: flag(input?.umpireCanStart, DEFAULT_SETTINGS.umpireCanStart),
+    airInterval: flag(input?.airInterval, DEFAULT_SETTINGS.airInterval),
+  };
+}
+
+let appSettings = cleanSettings(getSetting<AppSettings>("app"));
+/** The court whose displays show the quick match. */
+let quickCourt = validCourt(getSetting<number>("quickCourt")) ?? appSettings.broadcastCourts[0]!;
 /** What the displays follow: the quick match, or the tournament last worked on. */
 let active: string = getSetting<string>("active") ?? QUICK;
 
@@ -64,16 +114,214 @@ function tournament(id: string): Tournament | null {
   return doc;
 }
 
+/** The quick match's own graphics; a tournament keeps its courts' graphics itself. */
+interface QuickGraphics {
+  bug: BugMode;
+  panel: "versus" | "result" | null;
+}
+let quickGraphics: QuickGraphics = { bug: "score", panel: null, ...(getSetting<Partial<QuickGraphics>>("quickGraphics") ?? {}) };
+
+let quickLastActionAt: number | null = null;
+
+/** How long after a result is confirmed it can still be taken back from the court's own screens. */
+const UNDO_MS = 30000;
+
 function courtPayload(court: number): string {
-  let match: Match | null = null;
+  const common = { umpireCanStart: appSettings.umpireCanStart, airInterval: appSettings.airInterval };
+  let message: CourtMessage = {
+    type: "court",
+    match: null,
+    live: false,
+    source: null,
+    stage: "idle",
+    upNext: null,
+    finishedAt: null,
+    lastActionAt: null,
+    bug: "score",
+    panel: null,
+    ...common,
+  };
   if (active === QUICK) {
-    if (court === 1) match = quick;
+    if (court === quickCourt) {
+      const view = deriveView(quick);
+      let panel: PanelView | null = null;
+      if (quickGraphics.panel === "versus") panel = { kind: "versus", match: quick };
+      else if (quickGraphics.panel === "result" && view.winner !== null) {
+        panel = { kind: "result", match: quick, winner: view.winner, walkover: false };
+      }
+      message = {
+        ...message,
+        match: quick,
+        live: true,
+        source: QUICK,
+        stage: "playing",
+        lastActionAt: quickLastActionAt,
+        bug: quickGraphics.bug,
+        panel,
+      };
+    }
   } else {
     const doc = tournament(active);
-    const onCourt = doc ? courtMatch(doc, court) : null;
-    if (doc && onCourt) match = toScoringMatch(doc, onCourt);
+    if (doc) {
+      const onCourt = courtMatch(doc, court);
+      const graphics = courtGraphics(doc, court);
+      const live = onCourt?.status === "live";
+      const next = live ? null : nextForCourt(doc, court);
+      message = {
+        ...message,
+        match: onCourt ? toScoringMatch(doc, onCourt) : null,
+        live,
+        source: active,
+        stage: live ? (onCourt!.warmup ? "warmup" : "playing") : "idle",
+        upNext: next && {
+          id: next.match.id,
+          label: `${entryName(doc, next.match.sides[0])} v ${entryName(doc, next.match.sides[1])}`,
+          suggested: next.suggested,
+        },
+        finishedAt: !live && onCourt && !onCourt.walkover ? onCourt.finishedAt : null,
+        lastActionAt: (live && onCourt!.lastActionAt) || null,
+        // In warm-up there is no score to show yet, only who is playing.
+        bug: live && onCourt!.warmup && graphics.bug === "score" ? "names" : graphics.bug,
+        panel: resolvePanel(doc, graphics.panel),
+      };
+    }
   }
-  return JSON.stringify({ type: "court", match } satisfies CourtMessage);
+  return JSON.stringify(message);
+}
+
+// ---- Graphics that put themselves on air as a match moves along ----
+
+const autoTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function cancelAuto(court: number): void {
+  clearTimeout(autoTimers.get(court));
+  autoTimers.delete(court);
+}
+
+/** Called after a tournament command has been applied, with the match it was about. */
+function autoGraphics(id: string, command: TCommand): void {
+  if (!appSettings.autoGraphics) return;
+  if (command.t !== "start" && command.t !== "play" && command.t !== "finish" && command.t !== "unfinish") return;
+  const doc = tournament(id);
+  const m = doc?.matches.find((x) => x.id === command.matchId);
+  if (!doc || !m || m.court === null) return;
+  const court = m.court;
+  const panel = courtGraphics(doc, court).panel;
+  const showing = (kind: Panel["kind"]) => panel?.kind === kind && "matchId" in panel && panel.matchId === m.id;
+  const air = (next: Panel | null) => applyToTournament(id, { t: "graphics", court, panel: next }, false);
+  cancelAuto(court);
+
+  if (command.t === "start" && m.warmup) {
+    // Called to court: the intro stays up through the warm-up.
+    air({ kind: "versus", matchId: m.id });
+  } else if (command.t === "play" && showing("versus")) {
+    air(null);
+  } else if (command.t === "unfinish" && (showing("result") || panel?.kind === "next")) {
+    // Back to scoring: neither the result nor what comes next belongs on air now.
+    air(null);
+  } else if (command.t === "finish") {
+    air({ kind: "result", matchId: m.id });
+    autoTimers.set(
+      court,
+      setTimeout(() => {
+        autoTimers.delete(court);
+        const now = tournament(id);
+        const current = now && courtGraphics(now, court).panel;
+        // Someone may have changed the graphic meanwhile; leave theirs alone.
+        if (!now || current?.kind !== "result" || current.matchId !== m.id) return;
+        const next = nextForCourt(now, court);
+        applyToTournament(id, { t: "graphics", court, panel: next && !next.suggested ? { kind: "next", matchId: next.match.id } : null }, false);
+      }, appSettings.resultSeconds * 1000),
+    );
+  }
+}
+
+/** A command from a court's control panel or umpire tablet. Returns an error to show, if any. */
+function onCourtCommand(court: number, command: CourtCommand): string | undefined {
+  if (active === QUICK) {
+    if (court !== quickCourt) return "There is no match on this court.";
+    if (command.type === "score") {
+      const next = applyCommand(quick, command.command);
+      if (next === quick) return;
+      setQuick(next);
+    } else if (command.type === "graphics") {
+      const next = { ...quickGraphics };
+      if (command.bug && BUG_MODES.includes(command.bug)) next.bug = command.bug;
+      if (command.panel === null || command.panel === "versus") next.panel = command.panel;
+      else if (command.panel === "result") {
+        if (deriveView(quick).phase !== "matchOver") return "The match has no result yet.";
+        next.panel = "result";
+      } else if (command.panel === "bracket" || command.panel === "next") return "A quick match has no draw or queue.";
+      quickGraphics = next;
+      setSetting("quickGraphics", quickGraphics);
+    } else {
+      return;
+    }
+    server.publish(`doc:${QUICK}`, encode({ type: "quick", match: quick, court: quickCourt }));
+    refreshCourts();
+    return;
+  }
+
+  const doc = tournament(active);
+  if (!doc) return "There is no match on this court.";
+  const onCourt = courtMatch(doc, court);
+  if (command.type === "graphics") {
+    // A graphic chosen by hand overrides whatever the automatic sequence had planned.
+    cancelAuto(court);
+    let panel: Panel | null | undefined;
+    if (command.panel === null) panel = null;
+    else if (command.panel === "next") {
+      const next = nextForCourt(doc, court);
+      if (!next) return "No match is waiting for this court.";
+      panel = { kind: "next", matchId: next.match.id };
+    } else if (command.panel) {
+      if (!onCourt) return "There is no match on this court.";
+      panel = command.panel === "bracket" ? bracketAround(doc, onCourt) : { kind: command.panel, matchId: onCourt.id };
+    }
+    return applyToTournament(active, { t: "graphics", court, bug: command.bug, panel });
+  }
+  if (command.type === "call") {
+    if (onCourt?.status === "live") return "This court already has a match on it.";
+    const next = nextForCourt(doc, court);
+    if (!next) return "No match is ready for this court.";
+    // A suggested match has no court yet: give it this one first.
+    if (next.suggested) {
+      const error = applyToTournament(active, { t: "assign", matchIds: [next.match.id], court });
+      if (error) return error;
+    }
+    return applyToTournament(active, { t: "start", matchId: next.match.id });
+  }
+  if (command.type === "undoFinish") {
+    if (!onCourt || onCourt.status !== "done") return "There is no result to take back.";
+    return applyToTournament(active, { t: "unfinish", matchId: onCourt.id });
+  }
+  if (!onCourt || onCourt.status !== "live") return "No match is being scored on this court.";
+  if (command.type === "play") return applyToTournament(active, { t: "play", matchId: onCourt.id });
+  if (command.type === "score") {
+    const scoring = command.command;
+    if (scoring.t === "details" || scoring.t === "newMatch") return;
+    return applyToTournament(active, { t: "score", matchId: onCourt.id, command: scoring });
+  }
+  if (command.type === "finish") return applyToTournament(active, { t: "finish", matchId: onCourt.id });
+}
+
+/** Replaces the quick match, noting when it changed and who has played. */
+function setQuick(next: Match): void {
+  if (next.id !== quick.id) rememberPlayers(next);
+  quick = next;
+  quickLastActionAt = Date.now();
+  setSetting("quick", quick);
+}
+
+/** Names typed for quick matches, most recent first, offered again next time. */
+let recentPlayers: { name: string; country: string }[] = getSetting<{ name: string; country: string }[]>("recentPlayers") ?? [];
+
+function rememberPlayers(match: Match): void {
+  const fresh = match.config.teams.flat().filter((p) => p.name).map((p) => ({ name: p.name, country: p.country }));
+  if (!fresh.length) return;
+  const names = new Set(fresh.map((p) => p.name.toLowerCase()));
+  recentPlayers = [...fresh, ...recentPlayers.filter((p) => !names.has(p.name.toLowerCase()))].slice(0, 60);
+  setSetting("recentPlayers", recentPlayers);
 }
 
 /** Last payload sent per court, so displays only hear about real changes. */
@@ -98,18 +346,50 @@ function setActive(id: string): void {
 
 const encode = (message: DocMessage): string => JSON.stringify(message);
 
+// ------------------------------------------------------------------ video
+
+const streams = new Map<number, Stream>();
+const videoHello = (stream: Stream): string =>
+  JSON.stringify({ type: "video", codecs: stream.codecs } satisfies VideoMessage);
+
+/** The experimental video feed for a court, created on first use. */
+function videoStream(court: number): Stream {
+  let stream = streams.get(court);
+  if (!stream) {
+    const created: Stream = new Stream(court, {
+      // A new header means a new stream: displays start over from it.
+      init: () => {
+        server.publish(`video:${court}`, videoHello(created));
+        if (created.init) server.publish(`video:${court}`, created.init);
+      },
+      fragment: (data) => void server.publish(`video:${court}`, data),
+      status: () => {},
+    });
+    stream = created;
+    streams.set(court, stream);
+  }
+  return stream;
+}
+
+const courtParam = (value: string): number | null => validCourt(value);
+
 // --------------------------------------------------------------- handlers
 
 function onAppMessage(ws: Socket, id: string, message: AppMessage): void {
   if (id === QUICK) {
-    if (message.type !== "quick") return;
-    const next = applyCommand(quick, message.command);
-    if (next !== quick) {
-      quick = next;
-      setSetting("quick", quick);
+    if (message.type === "quickCourt") {
+      const court = validCourt(message.court);
+      if (!court) return;
+      quickCourt = court;
+      setSetting("quickCourt", court);
+    } else if (message.type === "quick") {
+      const next = applyCommand(quick, message.command);
+      if (next !== quick) setQuick(next);
+    } else {
+      return;
     }
     setActive(QUICK);
-    server.publish(`doc:${QUICK}`, encode({ type: "quick", match: quick }));
+    server.publish(`doc:${QUICK}`, encode({ type: "quick", match: quick, court: quickCourt }));
     refreshCourts();
     return;
   }
@@ -120,8 +400,9 @@ function onAppMessage(ws: Socket, id: string, message: AppMessage): void {
   if (error) ws.send(encode({ type: "error", message: error }));
 }
 
-/** Applies a command, saves, and tells every screen. Returns an error message if it was refused. */
-function applyToTournament(id: string, command: TCommand): string | undefined {
+/** Applies a command, saves, and tells every screen. Returns an error message if it was refused.
+ *  `auto` is false for the automatic graphics' own commands, so they do not trigger themselves. */
+function applyToTournament(id: string, command: TCommand, auto = true): string | undefined {
   const doc = tournament(id);
   if (!doc) return "Tournament not found.";
   const outcome = applyTournamentCommand(doc, command);
@@ -137,6 +418,7 @@ function applyToTournament(id: string, command: TCommand): string | undefined {
     encode(changed ? { type: "match", match: changed } : { type: "tournament", doc: outcome.doc }),
   );
   refreshCourts();
+  if (auto) autoGraphics(id, command);
 }
 
 /** Imports draws that the browser button read from a BWF tournament page. */
@@ -189,7 +471,29 @@ function start() {
     development: !production,
     routes: {
       "/": app,
+      // The same app; it shows only the scoring screen when opened at this address.
+      "/umpire": app,
       "/display": display,
+      "/graphics": graphics,
+      "/api/photos": {
+        // The app shrinks a portrait before sending it, so this stays small.
+        POST: async (req: Request) => {
+          const type = req.headers.get("content-type") ?? "";
+          if (!/^image\/(jpeg|png|webp)$/.test(type)) return Response.json({ error: "Not an image." }, { status: 415 });
+          const data = new Uint8Array(await req.arrayBuffer());
+          if (data.length === 0 || data.length > 2_000_000) {
+            return Response.json({ error: "The image is too large." }, { status: 413 });
+          }
+          return Response.json({ id: savePhoto(type, data) });
+        },
+      },
+      "/photos/:id": (req: BunRequest<"/photos/:id">) => {
+        const photo = loadPhoto(req.params.id);
+        if (!photo) return new Response("Not found", { status: 404 });
+        return new Response(photo.data as unknown as BodyInit, {
+          headers: { "Content-Type": photo.type, "Cache-Control": "public, max-age=31536000, immutable" },
+        });
+      },
       "/api/info": () =>
         Response.json({
           app: APP,
@@ -222,6 +526,39 @@ function start() {
         POST: async (req: BunRequest<"/api/tournaments/:id/import-bwf">) =>
           importFromBwf(req.params.id, (await req.json().catch(() => ({}))) as BwfPayload),
       },
+      "/api/settings": {
+        GET: () => Response.json(appSettings),
+        PUT: async (req: Request) => {
+          appSettings = cleanSettings((await req.json().catch(() => null)) as Partial<AppSettings> | null);
+          setSetting("app", appSettings);
+          refreshCourts();
+          // The quick match follows the broadcast courts if its own court is no longer one.
+          if (!appSettings.broadcastCourts.includes(quickCourt)) {
+            quickCourt = appSettings.broadcastCourts[0]!;
+            setSetting("quickCourt", quickCourt);
+            server.publish(`doc:${QUICK}`, encode({ type: "quick", match: quick, court: quickCourt }));
+            refreshCourts();
+          }
+          return Response.json(appSettings);
+        },
+      },
+      "/api/recent-players": () => Response.json(recentPlayers),
+      "/api/media-devices": async () => Response.json(await audioDevices()),
+      "/api/media/:court": {
+        GET: (req: BunRequest<"/api/media/:court">) => {
+          const court = courtParam(req.params.court);
+          if (!court) return new Response("No such court", { status: 404 });
+          const stream = videoStream(court);
+          return Response.json({ config: stream.config, status: stream.status, ffmpeg: !!ffmpegPath() });
+        },
+        PUT: async (req: BunRequest<"/api/media/:court">) => {
+          const court = courtParam(req.params.court);
+          if (!court) return new Response("No such court", { status: 404 });
+          const stream = videoStream(court);
+          stream.apply(cleanMedia((await req.json().catch(() => ({}))) as Partial<MediaConfig>));
+          return Response.json({ config: stream.config, status: stream.status, ffmpeg: !!ffmpegPath() });
+        },
+      },
       "/flags/:code": (req: BunRequest<"/flags/:code">) => {
         const svg = FLAGS[req.params.code.replace(/\.svg$/, "")];
         if (!svg) return new Response("Not found", { status: 404 });
@@ -234,12 +571,15 @@ function start() {
       const url = new URL(req.url);
       if (url.pathname !== "/ws") return new Response("Not found", { status: 404 });
       const doc = url.searchParams.get("doc");
-      const court = Math.trunc(Number(url.searchParams.get("court")));
+      const court = courtParam(url.searchParams.get("court") ?? "");
+      const video = courtParam(url.searchParams.get("video") ?? "");
       const data: Subscription | null = doc
         ? { kind: "doc", id: doc }
-        : court >= 1 && court <= 32
+        : court
           ? { kind: "court", court }
-          : null;
+          : video
+            ? { kind: "video", court: video }
+            : null;
       if (!data) return new Response("Bad subscription", { status: 400 });
       return srv.upgrade(req, { data }) ? undefined : new Response("Expected a WebSocket", { status: 400 });
     },
@@ -248,15 +588,24 @@ function start() {
       publishToSelf: true,
       open(ws) {
         const sub = ws.data;
+        if (sub.kind === "video") {
+          const stream = videoStream(sub.court);
+          ws.subscribe(`video:${sub.court}`);
+          ws.send(videoHello(stream));
+          // The header now; the next fragment to arrive starts on a keyframe.
+          if (stream.init) ws.send(stream.init);
+          return;
+        }
         if (sub.kind === "court") {
           if (!sentToCourt.has(sub.court)) sentToCourt.set(sub.court, courtPayload(sub.court));
           ws.subscribe(`court:${sub.court}`);
+          ws.send(JSON.stringify({ type: "time", now: Date.now() } satisfies CourtTime));
           ws.send(sentToCourt.get(sub.court)!);
           return;
         }
         ws.subscribe(`doc:${sub.id}`);
         if (sub.id === QUICK) {
-          ws.send(encode({ type: "quick", match: quick }));
+          ws.send(encode({ type: "quick", match: quick, court: quickCourt }));
         } else {
           const doc = tournament(sub.id);
           ws.send(encode(doc ? { type: "tournament", doc } : { type: "gone" }));
@@ -265,14 +614,20 @@ function start() {
         setActive(sub.id);
       },
       message(ws, raw) {
-        if (ws.data.kind !== "doc") return;
-        let message: AppMessage;
+        if (ws.data.kind === "video") return;
+        let message: unknown;
         try {
           message = JSON.parse(String(raw));
         } catch {
           return;
         }
-        if (message && typeof message === "object") onAppMessage(ws, ws.data.id, message);
+        if (!message || typeof message !== "object") return;
+        if (ws.data.kind === "doc") {
+          onAppMessage(ws, ws.data.id, message as AppMessage);
+        } else {
+          const error = onCourtCommand(ws.data.court, message as CourtCommand);
+          if (error) ws.send(JSON.stringify({ type: "error", message: error } satisfies CourtError));
+        }
       },
     },
   });
@@ -288,6 +643,18 @@ try {
     process.exit(1);
   }
   throw error;
+}
+
+// Bring back any video feeds that were on, and keep their status lines fresh.
+for (let court = 1; court <= MAX_COURTS; court++) {
+  if (getSetting<Partial<MediaConfig>>(`media:${court}`)?.enabled) videoStream(court);
+}
+setInterval(() => streams.forEach((stream) => stream.measure()), 5000);
+for (const signal of ["exit", "SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    streams.forEach((stream) => stream.stop());
+    if (signal !== "exit") process.exit(0);
+  });
 }
 
 console.log("Badminton Scoreboard is running. Close this window to stop it.\n");

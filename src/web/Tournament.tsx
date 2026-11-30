@@ -1,26 +1,42 @@
 // Everything for one tournament: matches, events and draws, players, and
 // the broadcast settings, plus the live scoring screen for a match.
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import type { AppMessage, DocMessage } from "../shared/protocol";
-import { deriveView, EVENT_NAMES, FORMATS, isDoubles, type Command, type EventType, type Side } from "../shared/scoring";
+import { deriveView, EVENT_NAMES, FORMATS, isDoubles, type EventType, type Side } from "../shared/scoring";
 import {
+  bracketPartName,
+  bracketStartRounds,
+  courtGraphics,
   courtMatch,
+  courtQueue,
   entryName,
   eventMatches,
-  isQualifying,
+  eventTitle,
+  orderOfPlay,
   roundName,
   standings,
   toScoringMatch,
   type DrawType,
+  type Panel,
   type TCommand,
   type TEvent,
   type TMatch,
   type Tournament,
 } from "../shared/tournament";
 import { BwfSetup } from "./BwfImport";
-import { CopyField, CountrySelect, Flag, go, InfoContext, matchCountry, useCountries } from "./common";
-import { Scoring } from "./Scoring";
+import { BugModeButtons } from "./Control";
+import {
+  CopyField,
+  CountrySelect,
+  Flag,
+  go,
+  InfoContext,
+  matchCountry,
+  SettingsContext,
+  useCountries,
+} from "./common";
 import { useSocket } from "./socket";
+import { preloadMedia, VideoStatus } from "./VideoFeed";
 
 type Run = (command: TCommand) => void;
 interface TabProps {
@@ -46,31 +62,6 @@ function scoreText(match: TMatch): string {
 }
 
 // ---------------------------------------------------------------- matches
-
-/** Sorts matches into the order they would be played: live matches first,
- *  then by scheduled time, then qualifying before main draws, earlier rounds
- *  before later ones, and finished matches last. */
-function orderOfPlay(doc: Tournament): (a: TMatch, b: TMatch) => number {
-  const eventOrder = new Map(doc.events.map((e, i) => [e.id, i]));
-  const qualifying = new Map(doc.events.map((e) => [e.id, isQualifying(e) ? 0 : 1]));
-  // Events differ in size, so compare rounds by how many matches they hold:
-  // a round of 64 is played before another event's round of 32.
-  const roundSize = new Map<string, number>();
-  for (const m of doc.matches) {
-    const key = `${m.eventId}:${m.round}`;
-    roundSize.set(key, (roundSize.get(key) ?? 0) + 1);
-  }
-  const size = (m: TMatch) => roundSize.get(`${m.eventId}:${m.round}`) ?? 0;
-  const status = (m: TMatch) => (m.status === "live" ? 0 : m.status === "done" ? 2 : 1);
-  return (a, b) =>
-    status(a) - status(b) ||
-    (a.time || "~").localeCompare(b.time || "~") ||
-    qualifying.get(a.eventId)! - qualifying.get(b.eventId)! ||
-    size(b) - size(a) ||
-    eventOrder.get(a.eventId)! - eventOrder.get(b.eventId)! ||
-    a.round - b.round ||
-    a.index - b.index;
-}
 
 function ResultEditor({ doc, match, run, onClose }: TabProps & { match: TMatch; onClose: () => void }) {
   const event = doc.events.find((e) => e.id === match.eventId)!;
@@ -127,15 +118,41 @@ function ResultEditor({ doc, match, run, onClose }: TabProps & { match: TMatch; 
   );
 }
 
+/** How many matches the Matches tab draws before asking. */
+const MATCH_ROWS = 80;
+
 function MatchesTab({ doc, run }: TabProps) {
   const [eventId, setEventId] = useState("");
   const [showDone, setShowDone] = useState(false);
   const [editing, setEditing] = useState("");
 
   const ready = (m: TMatch) => !!m.sides[0] && !!m.sides[1];
-  const rows = doc.matches
-    .filter((m) => !m.bye && (!eventId || m.eventId === eventId) && (showDone || m.status !== "done"))
-    .sort(orderOfPlay(doc));
+  const all = useMemo(
+    () =>
+      doc.matches
+        .filter((m) => !m.bye && (!eventId || m.eventId === eventId) && (showDone || m.status !== "done"))
+        .sort(orderOfPlay(doc)),
+    [doc, eventId, showDone],
+  );
+  // A big tournament has hundreds of matches; the next ones to play are what
+  // matter, so the rest are drawn only when asked for.
+  const [showAll, setShowAll] = useState(false);
+  const rows = showAll ? all : all.slice(0, MATCH_ROWS);
+
+  // Ticked matches can be sent to a court together; they join its queue in the order shown.
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [sendTo, setSendTo] = useState("");
+  const pickedRows = rows.filter((m) => picked.has(m.id) && m.status === "scheduled");
+  const togglePick = (id: string) => {
+    const next = new Set(picked);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setPicked(next);
+  };
+  const assign = () => {
+    run({ t: "assign", matchIds: pickedRows.map((m) => m.id), court: sendTo === "none" ? null : Number(sendTo) });
+    setPicked(new Set());
+  };
 
   if (doc.matches.length === 0) {
     return (
@@ -161,10 +178,28 @@ function MatchesTab({ doc, run }: TabProps) {
           <input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} />
           Show finished matches
         </label>
+        {pickedRows.length > 0 && (
+          <span className="bulk">
+            {pickedRows.length} selected
+            <select aria-label="Send to court" value={sendTo} onChange={(e) => setSendTo(e.target.value)}>
+              <option value="">Send to court…</option>
+              {Array.from({ length: doc.courts }, (_, i) => (
+                <option key={i} value={i + 1}>
+                  Court {i + 1}
+                </option>
+              ))}
+              <option value="none">No court</option>
+            </select>
+            <button className="small go" disabled={!sendTo} onClick={assign}>
+              Send
+            </button>
+          </span>
+        )}
       </div>
       <table className="list">
         <thead>
           <tr>
+            <th />
             <th>Event</th>
             <th>Round</th>
             <th>Match</th>
@@ -181,6 +216,16 @@ function MatchesTab({ doc, run }: TabProps) {
             const liveView = live ? deriveView(toScoringMatch(doc, m)) : null;
             return [
               <tr key={m.id} className={live ? "live" : undefined}>
+                <td className="pick-col">
+                  {m.status === "scheduled" && (
+                    <input
+                      type="checkbox"
+                      aria-label="Select this match"
+                      checked={picked.has(m.id)}
+                      onChange={() => togglePick(m.id)}
+                    />
+                  )}
+                </td>
                 <td>{event.name}</td>
                 <td>{roundName(doc, m)}</td>
                 <td>
@@ -238,7 +283,7 @@ function MatchesTab({ doc, run }: TabProps) {
                         title={m.court === null ? "Choose a court first" : undefined}
                         onClick={() => {
                           run({ t: "start", matchId: m.id });
-                          go(`/t/${doc.id}/score/${m.id}`);
+                          go(`/control/${m.court}`);
                         }}
                       >
                         Start
@@ -249,7 +294,7 @@ function MatchesTab({ doc, run }: TabProps) {
                     </>
                   )}
                   {live && (
-                    <button className="small go" onClick={() => go(`/t/${doc.id}/score/${m.id}`)}>
+                    <button className="small go" onClick={() => go(`/control/${m.court}`)}>
                       Score
                     </button>
                   )}
@@ -262,7 +307,7 @@ function MatchesTab({ doc, run }: TabProps) {
               </tr>,
               editing === m.id && m.status === "scheduled" && (
                 <tr key={m.id + "-edit"}>
-                  <td colSpan={7}>
+                  <td colSpan={8}>
                     <ResultEditor doc={doc} run={run} match={m} onClose={() => setEditing("")} />
                   </td>
                 </tr>
@@ -272,6 +317,11 @@ function MatchesTab({ doc, run }: TabProps) {
         </tbody>
       </table>
       {rows.length === 0 && <p className="empty">Nothing left to play here.</p>}
+      {all.length > rows.length && (
+        <p>
+          <button onClick={() => setShowAll(true)}>Show all {all.length} matches</button>
+        </p>
+      )}
     </>
   );
 }
@@ -562,11 +612,33 @@ function EventsTab({ doc, run }: TabProps) {
 
 // ----------------------------------------------------------------- players
 
+/** Shrinks a chosen image to portrait-graphic size and stores it. Returns its id. */
+async function uploadPortrait(file: File): Promise<string | null> {
+  try {
+    const image = await createImageBitmap(file);
+    const scale = Math.min(1, 800 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(image.width * scale);
+    canvas.height = Math.round(image.height * scale);
+    canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
+    // PNG keeps a cut-out's transparent background; photos are smaller as JPEG.
+    const type = file.type === "image/png" ? "image/png" : "image/jpeg";
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.88));
+    if (!blob) return null;
+    const response = await fetch("/api/photos", { method: "POST", headers: { "Content-Type": type }, body: blob });
+    return response.ok ? ((await response.json()) as { id: string }).id : null;
+  } catch {
+    return null;
+  }
+}
+
 function PlayersTab({ doc, run }: TabProps) {
   const countries = useCountries();
   const [name, setName] = useState("");
   const [country, setCountry] = useState("");
   const [bulk, setBulk] = useState("");
+  const [editingCountry, setEditingCountry] = useState("");
+  const countryNames = useMemo(() => new Map(countries.map((c) => [c.code, c.name])), [countries]);
 
   const add = () => {
     if (!name.trim()) return;
@@ -619,6 +691,7 @@ function PlayersTab({ doc, run }: TabProps) {
               <th />
               <th>Name ({doc.players.length})</th>
               <th>Country</th>
+              <th>Portrait</th>
               <th />
             </tr>
           </thead>
@@ -641,10 +714,49 @@ function PlayersTab({ doc, run }: TabProps) {
                   />
                 </td>
                 <td>
-                  <CountrySelect
-                    value={p.country}
-                    onChange={(code) => run({ t: "updatePlayer", id: p.id, name: p.name, country: code })}
-                  />
+                  {/* The full country list is only built for the row being edited: a
+                      dropdown per row would be hundreds of options times every player. */}
+                  {editingCountry === p.id ? (
+                    <CountrySelect
+                      autoFocus
+                      value={p.country}
+                      onBlur={() => setEditingCountry("")}
+                      onChange={(code) => {
+                        run({ t: "updatePlayer", id: p.id, name: p.name, country: code });
+                        setEditingCountry("");
+                      }}
+                    />
+                  ) : (
+                    <button className="cell-button" onClick={() => setEditingCountry(p.id)}>
+                      {countryNames.get(p.country) ?? "No flag"}
+                    </button>
+                  )}
+                </td>
+                <td className="portrait-cell">
+                  {p.photo && <img src={`/photos/${p.photo}`} alt="" />}
+                  <label className="file-button">
+                    {p.photo ? "Change" : "Add"}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (!file) return;
+                        const photo = await uploadPortrait(file);
+                        if (photo) run({ t: "updatePlayer", id: p.id, name: p.name, country: p.country, photo });
+                        else alert("That image could not be used. Try a JPEG or PNG.");
+                      }}
+                    />
+                  </label>
+                  {p.photo && (
+                    <button
+                      className="small plain"
+                      onClick={() => run({ t: "updatePlayer", id: p.id, name: p.name, country: p.country, photo: null })}
+                    >
+                      Remove
+                    </button>
+                  )}
                 </td>
                 <td className="actions">
                   <button className="small" onClick={() => run({ t: "removePlayer", id: p.id })}>
@@ -705,8 +817,9 @@ function SettingsTab({ doc, run }: TabProps) {
         />
       </label>
       <p className="hint">
-        Each court can have one live match and has its own display link on the Broadcast tab. If you remove a court,
-        matches assigned to it go back to having no court.
+        Each court can have one live match. If you remove a court, matches assigned to it go back to having no
+        court. Which courts are broadcast, and their cameras and sound, are set once for this PC in{" "}
+        <a href="#/settings">Settings on the home screen</a>.
       </p>
       <div className="row">
         <button type="submit" className="go" disabled={!changed || !name.trim()}>
@@ -718,49 +831,259 @@ function SettingsTab({ doc, run }: TabProps) {
   );
 }
 
-function BroadcastTab({ doc }: TabProps) {
+/** The on-air controls and links for one court. */
+function CourtControl({ doc, run, court }: TabProps & { court: number }) {
   const info = useContext(InfoContext);
   const port = info?.port ?? location.port;
   const lan = info?.addresses[0];
+  const graphics = courtGraphics(doc, court);
+  const showing = courtMatch(doc, court);
 
+  // Matches this court can make a graphic for: live first, then upcoming, then finished.
+  const order = { live: 0, scheduled: 1, done: 2 };
+  const matches = doc.matches
+    .filter((m) => m.court === court && !m.bye && m.sides[0] && m.sides[1])
+    .sort((a, b) => order[a.status] - order[b.status] || (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
+  const [matchId, setMatchId] = useState("");
+  const match = matches.find((m) => m.id === matchId) ?? matches[0];
+
+  const knockouts = doc.events.filter((e) => e.draw === "knockout");
+  const [eventId, setEventId] = useState("");
+  const event = knockouts.find((e) => e.id === eventId) ?? knockouts[0];
+  const starts = event ? bracketStartRounds(doc, event.id) : [];
+  const [fromRound, setFromRound] = useState(0);
+  // Start from the first round that fits on one screen unless another is chosen.
+  const from = starts.find((r) => r.round === fromRound) ?? starts.find((r) => r.parts === 1) ?? starts[0];
+  const [partChoice, setPartChoice] = useState(0);
+  const part = from ? Math.min(partChoice, from.parts - 1) : 0;
+
+  const queue = courtQueue(doc, court);
+  const panel = graphics.panel;
+  const air = (next: Panel | null) => run({ t: "graphics", court, panel: next });
+  const onAir = (kind: Panel["kind"]) => panel?.kind === kind;
+  const describe = () => {
+    if (!panel) return "";
+    if (panel.kind === "bracket") {
+      const shown = doc.events.find((e) => e.id === panel.eventId);
+      return `Bracket: ${shown ? eventTitle(shown) : ""}`;
+    }
+    const m = doc.matches.find((x) => x.id === panel.matchId);
+    const title = panel.kind === "versus" ? "Match intro" : panel.kind === "next" ? "Up next" : "Result";
+    return m ? `${title}: ${sideName(doc, m, 0)} v ${sideName(doc, m, 1)}` : title;
+  };
+
+  return (
+    <section className="court-control">
+      <div className="court-head">
+        <h2>Court {court}</h2>
+        <span className="muted">
+          {showing ? `${sideName(doc, showing, 0)} v ${sideName(doc, showing, 1)}` : "No match on this court"}
+        </span>
+        <span className={panel ? "on-air" : "muted"}>{panel ? `On air: ${describe()}` : "No graphic on air"}</span>
+        <button className="small" disabled={!panel} onClick={() => air(null)}>
+          Take graphic off
+        </button>
+        <a className="preview-link" href={`/graphics?court=${court}&preview=1`} target="_blank" rel="noreferrer">
+          Preview
+        </a>
+        <button className="small go" onClick={() => go(`/control/${court}`)}>
+          Control panel
+        </button>
+      </div>
+
+      <div className="control-grid">
+        <span className="control-label">Score bug</span>
+        <div className="row">
+          <BugModeButtons value={graphics.bug} onChange={(bug) => run({ t: "graphics", court, bug })} />
+          <span className="muted">
+            "Names only" is for a match nobody is scoring; "Off" leaves just the picture.
+          </span>
+        </div>
+
+        <span className="control-label">Match</span>
+        <div className="row">
+          {matches.length === 0 ? (
+            <span className="muted">Give a match this court on the Matches tab to make graphics for it.</span>
+          ) : (
+            <>
+              <select aria-label="Match" value={match?.id ?? ""} onChange={(e) => setMatchId(e.target.value)}>
+                {matches.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {sideName(doc, m, 0)} v {sideName(doc, m, 1)} ({m.status === "done" ? "finished" : m.status})
+                  </option>
+                ))}
+              </select>
+              <button
+                className={onAir("versus") ? "small go" : "small"}
+                onClick={() => match && air({ kind: "versus", matchId: match.id })}
+              >
+                Match intro
+              </button>
+              <button
+                className={onAir("result") ? "small go" : "small"}
+                disabled={match?.status !== "done"}
+                onClick={() => match && air({ kind: "result", matchId: match.id })}
+              >
+                Result
+              </button>
+            </>
+          )}
+        </div>
+
+        <span className="control-label">Queue</span>
+        <div className="stack">
+          {queue.length === 0 ? (
+            <span className="muted">
+              Nothing queued. Tick matches on the Matches tab and send them to this court; otherwise the next match
+              in order of play is offered.
+            </span>
+          ) : (
+            <>
+              <ol className="queue">
+                {queue.map((m, i) => (
+                  <li key={m.id}>
+                    <span className="queue-name">
+                      {sideName(doc, m, 0)} v {sideName(doc, m, 1)}
+                    </span>
+                    <button
+                      className="small"
+                      aria-label="Move up"
+                      disabled={i === 0}
+                      onClick={() => run({ t: "queueMove", matchId: m.id, by: -1 })}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      className="small"
+                      aria-label="Move down"
+                      disabled={i === queue.length - 1}
+                      onClick={() => run({ t: "queueMove", matchId: m.id, by: 1 })}
+                    >
+                      ↓
+                    </button>
+                    <button className="small plain" onClick={() => run({ t: "assign", matchIds: [m.id], court: null })}>
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ol>
+              <div>
+                <button
+                  className={onAir("next") ? "small go" : "small"}
+                  disabled={!queue.some((m) => m.sides[0] && m.sides[1])}
+                  onClick={() => {
+                    const first = queue.find((m) => m.sides[0] && m.sides[1]);
+                    if (first) air({ kind: "next", matchId: first.id });
+                  }}
+                >
+                  Show "Up next"
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        <span className="control-label">Bracket</span>
+        <div className="row">
+          {!event ? (
+            <span className="muted">No knockout draw yet.</span>
+          ) : (
+            <>
+              <select aria-label="Event" value={event.id} onChange={(e) => setEventId(e.target.value)}>
+                {knockouts.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {eventTitle(e)}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="From round"
+                value={from?.round ?? ""}
+                onChange={(e) => {
+                  setFromRound(Number(e.target.value));
+                  setPartChoice(0);
+                }}
+              >
+                {starts.map((r) => (
+                  <option key={r.round} value={r.round}>
+                    From the {r.name.toLowerCase()}
+                  </option>
+                ))}
+              </select>
+              {from && from.parts > 1 && (
+                <select aria-label="Part of the draw" value={part} onChange={(e) => setPartChoice(Number(e.target.value))}>
+                  {Array.from({ length: from.parts }, (_, i) => (
+                    <option key={i} value={i}>
+                      {bracketPartName(i, from.parts)}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                className={onAir("bracket") ? "small go" : "small"}
+                disabled={!from}
+                onClick={() => from && air({ kind: "bracket", eventId: event.id, fromRound: from.round, part })}
+              >
+                Show bracket
+              </button>
+            </>
+          )}
+        </div>
+
+        <span className="control-label">OBS source</span>
+        <div className="stack">
+          <CopyField value={`http://localhost:${port}/graphics?court=${court}`} />
+          <span className="muted">
+            All graphics. Add as a Browser source the size of your picture, e.g. 1920 × 1080.
+          </span>
+        </div>
+
+        <span className="control-label">Umpire tablet</span>
+        <div className="stack">
+          <CopyField value={`http://${lan ?? `localhost`}:${port}/umpire?court=${court}`} />
+          <span className="muted">Scoring only, for a tablet at the court on this network.</span>
+        </div>
+
+        <span className="control-label">Other links</span>
+        <div className="stack">
+          <CopyField value={`http://localhost:${port}/display?court=${court}`} />
+          <span className="muted">Score bug only, as a small source.</span>
+          {lan && (
+            <>
+              <CopyField value={`http://${lan}:${port}/display?court=${court}&layout=tv`} />
+              <span className="muted">Scoreboard for a TV on this network.</span>
+            </>
+          )}
+        </div>
+        <span className="control-label">Video feed</span>
+        <VideoStatus court={court} settingsHref="#/settings" />
+      </div>
+    </section>
+  );
+}
+
+function BroadcastTab({ doc, run }: TabProps) {
+  const { settings } = useContext(SettingsContext);
+  // The broadcast courts this tournament actually has.
+  const courts = settings.broadcastCourts.filter((court) => court <= doc.courts);
+  const missing = settings.broadcastCourts.filter((court) => court > doc.courts);
   return (
     <>
       <p className="hint">
-        Each court has its own display. It shows the match being scored on that court, and keeps the final score up
-        until the next match there starts. In OBS, add a Browser source with the court's address; the background is
-        transparent. Add <code>&amp;zoom=2</code> to enlarge it. The number of courts is set on the Settings tab.
+        Each broadcast court has one graphics page that holds everything: add it once in OBS, then choose here what
+        is on air. One full-screen graphic shows at a time. Broadcast courts are chosen in{" "}
+        <a href="#/settings">Settings on the home screen</a>.
       </p>
-
-      <table className="list">
-        <thead>
-          <tr>
-            <th>Court</th>
-            <th>Showing now</th>
-            <th>OBS browser source</th>
-            {lan && <th>TV on this network</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {Array.from({ length: doc.courts }, (_, i) => {
-            const court = i + 1;
-            const showing = courtMatch(doc, court);
-            return (
-              <tr key={court}>
-                <td>{court}</td>
-                <td>{showing ? `${sideName(doc, showing, 0)} v ${sideName(doc, showing, 1)}` : "Nothing"}</td>
-                <td>
-                  <CopyField value={`http://localhost:${port}/display?court=${court}`} />
-                </td>
-                {lan && (
-                  <td>
-                    <CopyField value={`http://${lan}:${port}/display?court=${court}&layout=tv`} />
-                  </td>
-                )}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      {missing.length > 0 && (
+        <p className="import-error">
+          {missing.length === 1 ? `Court ${missing[0]} is a broadcast court` : `Courts ${missing.join(" and ")} are broadcast courts`}
+          , but this tournament has only {doc.courts} {doc.courts === 1 ? "court" : "courts"}. Raise the number of
+          courts on the Settings tab to use {missing.length === 1 ? "it" : "them"}.
+        </p>
+      )}
+      {courts.map((court) => (
+        <CourtControl key={court} doc={doc} run={run} court={court} />
+      ))}
     </>
   );
 }
@@ -782,31 +1105,11 @@ export function TournamentPage({ id, rest }: { id: string; rest: string[] }) {
     send({ type: "tournament", command });
   };
 
-  const scoring = rest[0] === "score" ? doc?.matches.find((m) => m.id === rest[1]) : undefined;
-  const scoringEnded = rest[0] === "score" && doc && (!scoring || scoring.status === "done");
-  useEffect(() => {
-    if (scoringEnded) go(`/t/${id}/matches`);
-  }, [scoringEnded]);
+  const { settings } = useContext(SettingsContext);
+  const feedCourts = settings.broadcastCourts.join();
+  useEffect(() => preloadMedia(settings.broadcastCourts), [feedCourts]);
 
   if (!doc) return <p className="waiting">Opening…</p>;
-
-  if (rest[0] === "score" && scoring && scoring.status === "live") {
-    return (
-      <Scoring
-        match={toScoringMatch(doc, scoring)}
-        connected={connected}
-        send={(command: Command) => {
-          if (command.t !== "details" && command.t !== "newMatch") run({ t: "score", matchId: scoring.id, command });
-        }}
-        bar={<button onClick={() => go(`/t/${id}/matches`)}>Back to matches</button>}
-        whenOver={
-          <button className="go" onClick={() => run({ t: "finish", matchId: scoring.id })}>
-            Confirm result
-          </button>
-        }
-      />
-    );
-  }
 
   const tab = TABS.find(([key]) => key === rest[0])?.[0] ?? "matches";
   return (

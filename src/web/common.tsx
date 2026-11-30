@@ -1,7 +1,13 @@
 import { createContext, useContext, useMemo, useState } from "react";
-import type { Info } from "../shared/protocol";
+import { DEFAULT_SETTINGS, type AppSettings, type Info } from "../shared/protocol";
 
 export const InfoContext = createContext<Info | null>(null);
+
+/** This PC's settings, and a way to change them. */
+export const SettingsContext = createContext<{ settings: AppSettings; save: (next: AppSettings) => void }>({
+  settings: DEFAULT_SETTINGS,
+  save: () => {},
+});
 
 export interface Country {
   code: string;
@@ -45,10 +51,21 @@ export function matchCountry(countries: Country[], text: string): string {
   return countries.find((c) => c.code === wanted || c.name.toLowerCase() === wanted)?.code ?? "";
 }
 
-export function CountrySelect(props: { value: string; onChange: (code: string) => void }) {
+export function CountrySelect(props: {
+  value: string;
+  onChange: (code: string) => void;
+  onBlur?: () => void;
+  autoFocus?: boolean;
+}) {
   const countries = useCountries();
   return (
-    <select aria-label="Country" value={props.value} onChange={(e) => props.onChange(e.target.value)}>
+    <select
+      aria-label="Country"
+      autoFocus={props.autoFocus}
+      value={props.value}
+      onBlur={props.onBlur}
+      onChange={(e) => props.onChange(e.target.value)}
+    >
       <option value="">No flag</option>
       {countries.map((c) => (
         <option key={c.code} value={c.code}>
