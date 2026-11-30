@@ -1,21 +1,96 @@
 // Messages exchanged over the WebSocket. A socket subscribes to one thing,
 // chosen by its URL: /ws?doc=<tournament id>, /ws?doc=quick, or /ws?court=<n>.
 import type { Command, Match } from "./scoring";
-import type { TCommand, TMatch, Tournament } from "./tournament";
+import type { BugMode, PanelView, TCommand, TMatch, Tournament } from "./tournament";
 
 /** Sent to the app when it has a tournament or the quick match open. */
 export type DocMessage =
   | { type: "tournament"; doc: Tournament }
   /** A change confined to one match, e.g. a point: far smaller than the whole tournament. */
   | { type: "match"; match: TMatch }
-  | { type: "quick"; match: Match }
+  /** The quick match, and the court whose displays show it. */
+  | { type: "quick"; match: Match; court: number }
   | { type: "error"; message: string }
   | { type: "gone" };
 
 /** Sent to a display: what is on its court right now, or null for nothing. */
-export type CourtMessage = { type: "court"; match: Match | null };
+export type CourtMessage = {
+  type: "court";
+  match: Match | null;
+  /** True while `match` is being scored, as opposed to a finished one still on show. */
+  live: boolean;
+  /** Where the match comes from: "quick", a tournament's id, or null when there is none. */
+  source: string | null;
+  /** Where the court is in a match: nothing live, called to court and warming up, or in play. */
+  stage: CourtStage;
+  /** The match to put on next, when the court is idle: from its queue, or a suggestion. */
+  upNext: { id: string; label: string; suggested: boolean } | null;
+  /** When the match on show had its result confirmed (server time), while that can be taken back. */
+  finishedAt: number | null;
+  /** When the score last changed (server time), for timing intervals. */
+  lastActionAt: number | null;
+  /** Whether an umpire's tablet may call the next match to court. */
+  umpireCanStart: boolean;
+  /** Whether the interval countdown is shown on air. */
+  airInterval: boolean;
+  /** How much the score bug shows (the graphics page honours this). */
+  bug: BugMode;
+  /** The full-screen graphic on air, if any. */
+  panel: PanelView | null;
+};
 
-export type AppMessage = { type: "tournament"; command: TCommand } | { type: "quick"; command: Command };
+/** A graphic chosen from a court's control panel. It always concerns the
+ *  match on that court: its intro, its result, or the bracket around it. */
+export type CourtPanel = "versus" | "result" | "bracket" | "next";
+export type CourtStage = "idle" | "warmup" | "playing";
+
+/** Sent once when a court socket opens, so a screen whose clock is wrong can
+ *  still count an interval down correctly. */
+export type CourtTime = { type: "time"; now: number };
+
+/** Sent on a /ws?court=<n> socket by a control panel or an umpire's tablet. */
+export type CourtCommand =
+  | { type: "score"; command: Command }
+  /** Calls the next match (see `upNext`) to this court; it goes live in warm-up. */
+  | { type: "call" }
+  /** Ends the warm-up and starts play. */
+  | { type: "play" }
+  /** Confirms the result of a finished tournament match. */
+  | { type: "finish" }
+  /** Takes back the result just confirmed. */
+  | { type: "undoFinish" }
+  | { type: "graphics"; bug?: BugMode; panel?: CourtPanel | null };
+
+/** A court command that could not be carried out. */
+export type CourtError = { type: "error"; message: string };
+
+export type AppMessage =
+  | { type: "tournament"; command: TCommand }
+  | { type: "quick"; command: Command }
+  | { type: "quickCourt"; court: number };
+
+/** Settings for this PC as a whole, not for any one tournament. */
+export interface AppSettings {
+  /** The courts that are broadcast, e.g. [3, 4]: the ones with graphics and video feeds. */
+  broadcastCourts: number[];
+  /** Put graphics on air by themselves as a match moves along: the intro while
+   *  players warm up, the result when it is confirmed, then what is up next. */
+  autoGraphics: boolean;
+  /** How long an automatic result stays up. */
+  resultSeconds: number;
+  /** Whether an umpire's tablet may call the next match to court. */
+  umpireCanStart: boolean;
+  /** Whether the interval countdown is shown on air. */
+  airInterval: boolean;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  broadcastCourts: [1],
+  autoGraphics: true,
+  resultSeconds: 20,
+  umpireCanStart: true,
+  airInterval: true,
+};
 
 export interface TournamentSummary {
   id: string;
@@ -31,5 +106,32 @@ export interface Info {
   /** The tournament last worked on, or "quick". */
   active: string;
 }
+
+/** Settings for a court's experimental video feed. */
+export interface MediaConfig {
+  enabled: boolean;
+  /** Anything FFmpeg can open, usually rtsp://…; "test" gives a test card. */
+  camera: string;
+  /** "copy" passes the camera's H.264 through untouched; "encode" re-encodes it. */
+  video: "copy" | "encode";
+  /** Used when re-encoding. */
+  bitrateKbps: number;
+  /** Where the sound comes from. */
+  audio: "camera" | "device" | "none";
+  /** The microphone's name, when audio is "device". */
+  audioDevice: string;
+  /** How long to hold the microphone back so it lines up with the picture. */
+  audioDelayMs: number;
+}
+
+export interface MediaStatus {
+  state: "off" | "starting" | "live" | "error";
+  message: string;
+}
+
+/** Sent on a /ws?video=<court> socket before the stream's binary pieces:
+ *  the header follows as one binary message, then each fragment as another.
+ *  `codecs` is null when there is no stream to show. */
+export type VideoMessage = { type: "video"; codecs: string | null };
 
 export const QUICK = "quick";

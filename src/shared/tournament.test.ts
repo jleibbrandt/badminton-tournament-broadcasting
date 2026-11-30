@@ -2,10 +2,19 @@ import { describe, expect, test } from "bun:test";
 import type { EventType } from "./scoring";
 import {
   applyTournamentCommand,
+  bracketAround,
   bracketOrder,
+  bracketPartName,
+  bracketParts,
+  bracketStartRounds,
+  courtGraphics,
+  courtQueue,
+  nextForCourt,
+  resolvePanel,
   courtMatch,
   entryName,
   eventMatches,
+  eventTitle,
   newTournament,
   roundName,
   standings,
@@ -138,6 +147,11 @@ describe("playing a knockout", () => {
     const semi = eventMatches(doc, eventId)[1]!;
     expect(error(doc, { t: "start", matchId: semi.id })).toContain("court");
     doc = run(doc, { t: "schedule", matchId: semi.id, court: 1, time: "10:30" }, { t: "start", matchId: semi.id });
+    // Called to court, the match is in warm-up: no point counts until play starts.
+    expect(doc.matches.find((m) => m.id === semi.id)!.warmup).toBe(true);
+    expect(error(doc, { t: "score", matchId: semi.id, command: { t: "point", side: 1 } })).toContain("not started");
+    doc = run(doc, { t: "score", matchId: semi.id, command: { t: "serve", side: 1, players: [0, 0] } });
+    doc = run(doc, { t: "play", matchId: semi.id });
     const other = eventMatches(doc, eventId)[0]!;
     doc = run(doc, { t: "schedule", matchId: other.id, court: 1, time: "" });
     expect(error(doc, { t: "start", matchId: other.id })).toContain("Court 1");
@@ -164,7 +178,12 @@ describe("playing a knockout", () => {
   test("scoring a single match reports only that match as changed", () => {
     let { doc, eventId } = drawn();
     const semi = eventMatches(doc, eventId)[0]!;
-    doc = run(doc, { t: "schedule", matchId: semi.id, court: 2, time: "" }, { t: "start", matchId: semi.id });
+    doc = run(
+      doc,
+      { t: "schedule", matchId: semi.id, court: 2, time: "" },
+      { t: "start", matchId: semi.id },
+      { t: "play", matchId: semi.id },
+    );
     const outcome = applyTournamentCommand(doc, { t: "score", matchId: semi.id, command: { t: "point", side: 0 } }, env);
     expect(outcome.matchId).toBe(semi.id);
     const ignored = applyTournamentCommand(doc, { t: "score", matchId: semi.id, command: { t: "undo" } }, env);
@@ -263,5 +282,262 @@ describe("players, events and entries", () => {
     doc = run(doc, { t: "schedule", matchId: id, court: 2, time: "" }, { t: "tournament", name: "Test Open", courts: 1 });
     expect(doc.matches[0]!.court).toBeNull();
     expect(error(doc, { t: "schedule", matchId: id, court: 2, time: "" })).toContain("court");
+  });
+});
+
+describe("broadcast graphics", () => {
+  function drawn() {
+    const doc = singles(16, 4);
+    const eventId = doc.events[0]!.id;
+    return { doc: run(doc, { t: "draw", eventId, type: "knockout" }), eventId };
+  }
+
+  test("a court shows the score bug and no panel until told otherwise", () => {
+    const { doc } = drawn();
+    expect(courtGraphics(doc, 1)).toEqual({ bug: "score", panel: null });
+    // A tournament saved when the bug was a plain on/off still reads correctly.
+    const old = { ...doc, graphics: { 1: { bug: false, panel: null }, 2: { bug: true, panel: null } } } as unknown as Tournament;
+    expect([courtGraphics(old, 1).bug, courtGraphics(old, 2).bug]).toEqual(["off", "score"]);
+  });
+
+  test("a match intro, then its result, can be put on air and taken off", () => {
+    let { doc, eventId } = drawn();
+    const m = eventMatches(doc, eventId)[0]!;
+    doc = run(doc, { t: "updatePlayer", id: doc.players[0]!.id, name: "P1", country: "za", photo: "abc-123" });
+    doc = run(doc, { t: "graphics", court: 1, panel: { kind: "versus", matchId: m.id } });
+    const versus = resolvePanel(doc, courtGraphics(doc, 1).panel);
+    expect(versus?.kind).toBe("versus");
+    expect(versus?.kind === "versus" && versus.match.config.teams[0]![0]).toEqual({ name: "P1", country: "za", photo: "abc-123" });
+
+    expect(error(doc, { t: "graphics", court: 1, panel: { kind: "result", matchId: m.id } })).toContain("no result");
+    doc = run(doc, { t: "result", matchId: m.id, scores: [[21, 15], [21, 18]] });
+    doc = run(doc, { t: "graphics", court: 1, panel: { kind: "result", matchId: m.id } });
+    expect(resolvePanel(doc, courtGraphics(doc, 1).panel)).toMatchObject({ kind: "result", winner: 0, walkover: false });
+
+    doc = run(doc, { t: "graphics", court: 1, bug: "names" });
+    expect(courtGraphics(doc, 1).bug).toBe("names");
+    doc = run(doc, { t: "graphics", court: 1, bug: "off" });
+    expect(error(doc, { t: "graphics", court: 1, bug: "loud" as never })).toContain("score bug");
+    expect(courtGraphics(doc, 1).panel).not.toBeNull();
+    doc = run(doc, { t: "graphics", court: 1, panel: null });
+    expect(courtGraphics(doc, 1)).toEqual({ bug: "off", panel: null });
+    // Other courts are unaffected.
+    expect(courtGraphics(doc, 2)).toEqual({ bug: "score", panel: null });
+  });
+
+  test("a bracket starts from a round small enough to read", () => {
+    let { doc, eventId } = drawn();
+    expect(bracketStartRounds(doc, eventId).map((r) => r.name)).toEqual([
+      "Round of 16",
+      "Quarter-final",
+      "Semi-final",
+      "Final",
+    ]);
+    const first = eventMatches(doc, eventId)[0]!;
+    doc = run(doc, { t: "result", matchId: first.id, scores: [[21, 15], [21, 18]] });
+    doc = run(doc, { t: "graphics", court: 2, panel: { kind: "bracket", eventId, fromRound: 2 } });
+    const view = resolvePanel(doc, courtGraphics(doc, 2).panel);
+    if (view?.kind !== "bracket") throw new Error("expected a bracket");
+    expect(view.rounds.map((r) => [r.name, r.matches.length])).toEqual([
+      ["Quarter-final", 4],
+      ["Semi-final", 2],
+      ["Final", 1],
+    ]);
+    // The winner of the first match is through to the first quarter-final.
+    expect(view.rounds[0]!.matches[0]!.sides[0]).toMatchObject({ name: "P1", seed: 1, flags: ["za"], won: false });
+
+    const whole = resolvePanel(doc, { kind: "bracket", eventId, fromRound: 1 });
+    expect(whole?.kind === "bracket" && whole.rounds[0]!.matches[0]!.sides[0]).toMatchObject({ won: true, scores: [21, 21] });
+  });
+
+  test("graphics that cannot be shown are refused, and stale ones resolve to nothing", () => {
+    let { doc, eventId } = drawn();
+    const final = eventMatches(doc, eventId).at(-1)!;
+    expect(error(doc, { t: "graphics", court: 9, bug: "off" })).toContain("court");
+    expect(error(doc, { t: "graphics", court: 1, panel: { kind: "versus", matchId: final.id } })).toContain("both sides");
+    doc = run(doc, { t: "graphics", court: 1, panel: { kind: "bracket", eventId, fromRound: 2 } });
+    doc = run(doc, { t: "removeEvent", id: eventId });
+    expect(resolvePanel(doc, courtGraphics(doc, 1).panel)).toBeNull();
+  });
+});
+
+test("imported event codes are spelled out for viewers without repeating themselves", () => {
+  let doc = singles(2);
+  const eventId = doc.events[0]!.id;
+  doc = run(doc, { t: "draw", eventId, type: "knockout" });
+  const caption = (name: string, label?: string) => {
+    const named = { ...doc, events: [{ ...doc.events[0]!, name }], matches: [{ ...doc.matches[0]!, label }] };
+    return [eventTitle(named.events[0]!), toScoringMatch(named, named.matches[0]!).config.round];
+  };
+  expect(caption("Men's Singles")).toEqual(["Men's Singles", "Final"]);
+  expect(caption("MS")).toEqual(["Men's Singles", "Final"]);
+  expect(caption("MS - Qualification", "Qualifying Round of 32")).toEqual([
+    "Men's Singles Qualification",
+    "Qualifying Round of 32",
+  ]);
+  expect(caption("U19 Boys")).toEqual(["U19 Boys", "U19 Boys Final"]);
+});
+
+describe("large brackets are shown in parts", () => {
+  test("how many parts a starting round needs", () => {
+    expect([1, 4, 8, 16, 32, 64].map(bracketParts)).toEqual([1, 1, 1, 2, 2, 4]);
+    expect([bracketPartName(0, 1), bracketPartName(0, 2), bracketPartName(1, 2), bracketPartName(2, 4)]).toEqual([
+      "",
+      "Top half",
+      "Bottom half",
+      "Part 3 of 4",
+    ]);
+  });
+
+  test("a round of 32 splits into halves that each run to a semi-final", () => {
+    let doc = singles(32, 8);
+    const eventId = doc.events[0]!.id;
+    doc = run(doc, { t: "draw", eventId, type: "knockout" });
+    expect(bracketStartRounds(doc, eventId).map((r) => [r.name, r.parts])).toEqual([
+      ["Round of 32", 2],
+      ["Round of 16", 1],
+      ["Quarter-final", 1],
+      ["Semi-final", 1],
+      ["Final", 1],
+    ]);
+    const shape = (part: number) => {
+      const view = resolvePanel(doc, { kind: "bracket", eventId, fromRound: 1, part });
+      if (view?.kind !== "bracket") throw new Error("expected a bracket");
+      return { title: view.title, compact: view.compact, rounds: view.rounds.map((r) => [r.name, r.matches.length]), view };
+    };
+    const top = shape(0);
+    const bottom = shape(1);
+    expect(top.rounds).toEqual([
+      ["Round of 32", 8],
+      ["Round of 16", 4],
+      ["Quarter-final", 2],
+      ["Semi-final", 1],
+    ]);
+    expect(bottom.rounds).toEqual(top.rounds);
+    expect(top.title).toContain("Top half");
+    expect(bottom.title).toContain("Bottom half");
+    expect(top.compact).toBe(false);
+    // Seeds 1 and 2 are in opposite halves, and no first-round match is in both.
+    const names = (s: ReturnType<typeof shape>) => s.view.rounds[0]!.matches.flatMap((m) => m.sides.map((x) => x.name));
+    expect(names(top)).toContain("P1");
+    expect(names(bottom)).toContain("P2");
+    expect(names(top).filter((n) => names(bottom).includes(n))).toEqual([]);
+    expect(names(top).length + names(bottom).length).toBe(32);
+    // A part number that no longer exists falls back to the last part.
+    expect(shape(7).title).toContain("Bottom half");
+  });
+
+  test("a round of 64 is two halves of sixteen in smaller type", () => {
+    let doc = singles(64, 8);
+    const eventId = doc.events[0]!.id;
+    doc = run(doc, { t: "draw", eventId, type: "knockout" });
+    const view = resolvePanel(doc, { kind: "bracket", eventId, fromRound: 1, part: 1 });
+    if (view?.kind !== "bracket") throw new Error("expected a bracket");
+    expect(view.compact).toBe(true);
+    expect(view.rounds.map((r) => [r.name, r.matches.length])).toEqual([
+      ["Round of 64", 16],
+      ["Round of 32", 8],
+      ["Round of 16", 4],
+      ["Quarter-final", 2],
+      ["Semi-final", 1],
+    ]);
+  });
+
+  test("the bracket around a match is the part of the draw it sits in", () => {
+    let doc = singles(32);
+    const eventId = doc.events[0]!.id;
+    doc = run(doc, { t: "draw", eventId, type: "knockout" });
+    const matches = eventMatches(doc, eventId);
+    expect(bracketAround(doc, matches[2]!)).toEqual({ kind: "bracket", eventId, fromRound: 1, part: 0 });
+    expect(bracketAround(doc, matches[13]!)).toEqual({ kind: "bracket", eventId, fromRound: 1, part: 1 });
+    expect(bracketAround(doc, matches.at(-1)!)).toEqual({ kind: "bracket", eventId, fromRound: 5, part: 0 });
+  });
+
+  test("a whole bracket still runs to the final", () => {
+    let doc = singles(16);
+    const eventId = doc.events[0]!.id;
+    doc = run(doc, { t: "draw", eventId, type: "knockout" });
+    const view = resolvePanel(doc, { kind: "bracket", eventId, fromRound: 1 });
+    expect(view?.kind === "bracket" && view.rounds.map((r) => r.matches.length)).toEqual([8, 4, 2, 1]);
+  });
+});
+
+describe("court queues", () => {
+  function drawn() {
+    let doc = singles(8, 2);
+    const eventId = doc.events[0]!.id;
+    doc = run(doc, { t: "draw", eventId, type: "knockout" });
+    return { doc, eventId, quarters: eventMatches(doc, eventId).filter((m) => m.round === 1) };
+  }
+  const queueOf = (doc: Tournament, court: number) => courtQueue(doc, court).map((m) => `${m.round}-${m.index}`);
+
+  test("matches sent to a court queue up in the order they were sent", () => {
+    let { doc, quarters } = drawn();
+    doc = run(doc, { t: "assign", matchIds: [quarters[2]!.id, quarters[0]!.id], court: 1 });
+    doc = run(doc, { t: "schedule", matchId: quarters[3]!.id, court: 1, time: "" });
+    expect(queueOf(doc, 1)).toEqual(["1-2", "1-0", "1-3"]);
+    expect(queueOf(doc, 2)).toEqual([]);
+    expect(nextForCourt(doc, 1)).toMatchObject({ suggested: false, match: { id: quarters[2]!.id } });
+
+    doc = run(doc, { t: "queueMove", matchId: quarters[3]!.id, by: -1 });
+    expect(queueOf(doc, 1)).toEqual(["1-2", "1-3", "1-0"]);
+    doc = run(doc, { t: "queueMove", matchId: quarters[2]!.id, by: 1 });
+    expect(queueOf(doc, 1)).toEqual(["1-3", "1-2", "1-0"]);
+    // Moving past either end does nothing.
+    expect(applyTournamentCommand(doc, { t: "queueMove", matchId: quarters[3]!.id, by: -1 }, env).doc).toBe(doc);
+
+    doc = run(doc, { t: "assign", matchIds: [quarters[2]!.id], court: null });
+    expect(queueOf(doc, 1)).toEqual(["1-3", "1-0"]);
+    expect(error(doc, { t: "assign", matchIds: [quarters[0]!.id], court: 9 })).toContain("court");
+  });
+
+  test("a court with an empty queue is offered the next match in order of play", () => {
+    let { doc, quarters } = drawn();
+    expect(nextForCourt(doc, 2)).toMatchObject({ suggested: true, match: { id: quarters[0]!.id } });
+    doc = run(doc, { t: "assign", matchIds: [quarters[0]!.id], court: 1 });
+    expect(nextForCourt(doc, 2)).toMatchObject({ suggested: true, match: { id: quarters[1]!.id } });
+    // A queued match whose players are not known yet is passed over.
+    const final = eventMatches(doc, doc.events[0]!.id).at(-1)!;
+    doc = run(doc, { t: "assign", matchIds: [final.id], court: 2 });
+    expect(nextForCourt(doc, 2)).toMatchObject({ suggested: true });
+  });
+
+  test("a started match leaves the queue, and the next one moves up", () => {
+    let { doc, quarters } = drawn();
+    doc = run(doc, { t: "assign", matchIds: [quarters[0]!.id, quarters[1]!.id], court: 1 });
+    doc = run(doc, { t: "start", matchId: quarters[0]!.id });
+    expect(queueOf(doc, 1)).toEqual(["1-1"]);
+    expect(nextForCourt(doc, 1)!.match.id).toBe(quarters[1]!.id);
+    doc = run(doc, { t: "graphics", court: 1, panel: { kind: "next", matchId: quarters[1]!.id } });
+    expect(resolvePanel(doc, courtGraphics(doc, 1).panel)).toMatchObject({ kind: "next", court: 1 });
+  });
+
+  test("a confirmed result can be taken back to carry on scoring", () => {
+    let { doc, quarters, eventId } = drawn();
+    const id = quarters[0]!.id;
+    doc = run(doc, { t: "assign", matchIds: [id], court: 1 }, { t: "start", matchId: id }, { t: "play", matchId: id });
+    for (let game = 0; game < 2; game++) {
+      for (let i = 0; i < 21; i++) doc = run(doc, { t: "score", matchId: id, command: { t: "point", side: 0 } });
+      if (game === 0) doc = run(doc, { t: "score", matchId: id, command: { t: "nextGame" } });
+    }
+    doc = run(doc, { t: "finish", matchId: id });
+    const semi = eventMatches(doc, eventId).find((m) => m.round === 2 && m.index === 0)!;
+    expect(semi.sides[0]).not.toBeNull();
+
+    doc = run(doc, { t: "unfinish", matchId: id });
+    const back = doc.matches.find((m) => m.id === id)!;
+    expect([back.status, back.warmup, back.winner, back.actions.length]).toEqual(["live", false, null, 43]);
+    expect(eventMatches(doc, eventId).find((m) => m.round === 2 && m.index === 0)!.sides[0]).toBeNull();
+    // The last point can now be undone and replayed.
+    doc = run(doc, { t: "score", matchId: id, command: { t: "undo" } });
+    expect(error(doc, { t: "finish", matchId: id })).toContain("not over");
+  });
+
+  test("resuming a reopened match skips the warm-up", () => {
+    let { doc, quarters } = drawn();
+    const id = quarters[0]!.id;
+    doc = run(doc, { t: "result", matchId: id, scores: [[21, 10], [21, 10]] }, { t: "reopen", matchId: id });
+    doc = run(doc, { t: "schedule", matchId: id, court: 1, time: "" }, { t: "start", matchId: id });
+    expect(doc.matches.find((m) => m.id === id)!.warmup).toBe(false);
   });
 });

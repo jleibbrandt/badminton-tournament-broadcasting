@@ -19,6 +19,11 @@ db.exec(`
     updated_at INTEGER NOT NULL,
     body TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS photos (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    data BLOB NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -68,4 +73,20 @@ export function getSetting<T>(key: string): T | null {
 
 export function setSetting(key: string, value: unknown): void {
   setSettingQuery.run(key, JSON.stringify(value));
+}
+
+const savePhotoQuery = db.query("INSERT INTO photos (id, type, data) VALUES (?, ?, ?)");
+const loadPhotoQuery = db.query<{ type: string; data: Uint8Array }, [string]>(
+  "SELECT type, data FROM photos WHERE id = ?",
+);
+
+/** Stores a player portrait and returns its id. */
+export function savePhoto(type: string, data: Uint8Array): string {
+  const id = crypto.randomUUID();
+  savePhotoQuery.run(id, type, data);
+  return id;
+}
+
+export function loadPhoto(id: string): { type: string; data: Uint8Array } | null {
+  return loadPhotoQuery.get(id);
 }

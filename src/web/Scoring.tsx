@@ -41,8 +41,9 @@ function Arrow({ up }: { up: boolean }) {
 
 /** One side of the scoring screen: names, the score, and an arrow either
  *  side of it. Up awards a point; down takes one off that side. */
-function Half({ match, view, side, send }: { match: Match; view: MatchView; side: Side; send: Send }) {
-  const playing = view.phase === "playing";
+function Half(props: { match: Match; view: MatchView; side: Side; send: Send; locked: boolean }) {
+  const { match, view, side, send } = props;
+  const playing = view.phase === "playing" && !props.locked;
   const serving = playing && view.servingSide === side;
   const score = view.games[view.current]!.score;
   const name = teamLabel(match, side);
@@ -143,10 +144,19 @@ export function Scoring(props: {
   match: Match;
   send: Send;
   connected: boolean;
+  /** Shown first in the top bar, e.g. "Court 3". */
+  title?: string;
   /** Buttons for the top bar, e.g. Back. */
   bar: ReactNode;
-  /** The button shown once the match is over, e.g. Confirm result. */
-  whenOver: ReactNode;
+  /** An extra row under the top bar, e.g. the booth's on-air controls. */
+  strip?: ReactNode;
+  /** The next thing to do, at the right of the bottom row: start the next
+   *  game, confirm the result, and so on. The screen that owns the match decides. */
+  action: ReactNode;
+  /** True while points must not be scored yet (the warm-up). */
+  locked?: boolean;
+  /** Extra text for the status line, e.g. an interval countdown. */
+  note?: string;
 }) {
   const { match, send, connected } = props;
   const view = deriveView(match);
@@ -157,6 +167,7 @@ export function Scoring(props: {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (props.locked) return;
       if (e.key === "ArrowLeft") send({ t: "point", side: order[0] });
       else if (e.key === "ArrowRight") send({ t: "point", side: order[1] });
       else if (e.key === "Backspace" || e.key.toLowerCase() === "z") send({ t: "undo" });
@@ -166,10 +177,10 @@ export function Scoring(props: {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [send, order[0]]);
+  }, [send, order[0], props.locked]);
 
   const finished = view.games.filter((g) => g.winner !== null);
-  const heading = [match.config.round, `Game ${view.current + 1}`].filter(Boolean).join(" · ");
+  const heading = [props.title, match.config.round, `Game ${view.current + 1}`].filter(Boolean).join(" · ");
 
   return (
     <div className="scoring">
@@ -186,24 +197,27 @@ export function Scoring(props: {
         <button onClick={() => setSwapped(!swapped)}>Swap sides</button>
         {props.bar}
       </div>
+      {props.strip}
 
       <div className="halves">
-        <Half match={match} view={view} side={order[0]} send={send} />
-        <Half match={match} view={view} side={order[1]} send={send} />
+        <Half match={match} view={view} side={order[0]} send={send} locked={!!props.locked} />
+        <Half match={match} view={view} side={order[1]} send={send} locked={!!props.locked} />
       </div>
 
       <div className="foot">
-        <button className="undo" disabled={match.actions.length === 0} onClick={() => send({ t: "undo" })}>
+        <button
+          className="undo"
+          disabled={match.actions.length === 0 || props.locked}
+          onClick={() => send({ t: "undo" })}
+        >
           Undo
         </button>
-        <span className="status">{statusText(match, view)}</span>
+        <span className="status">
+          {props.locked ? "Warm-up" : statusText(match, view)}
+          {props.note && <span className="status-note">{props.note}</span>}
+        </span>
         {view.gameStart && <FirstServe match={match} view={view} send={send} />}
-        {view.phase === "gameOver" && (
-          <button className="go" onClick={() => send({ t: "nextGame" })}>
-            Start game {view.current + 2}
-          </button>
-        )}
-        {view.phase === "matchOver" && props.whenOver}
+        {props.action}
       </div>
     </div>
   );

@@ -1,0 +1,194 @@
+// Experimental media server: brings a camera (and optionally a separate
+// microphone) into the graphics page, so OBS only needs the one browser source.
+//
+// FFmpeg does the work. It reads the camera, optionally a microphone with a
+// delay to line it up with the picture, and writes one fragmented MP4 stream.
+// That stream is cut into its fragments here and pushed to the graphics page
+// over a WebSocket, where the browser plays it with Media Source Extensions.
+// Picture and sound travel in the same stream, so they stay in step.
+import { getSetting, setSetting } from "./db";
+import type { MediaConfig, MediaStatus } from "../shared/protocol";
+import { codecsOf, defaultMedia, ffmpegArgs, Fragmenter } from "./mediaformat";
+
+const RESTART_MS = 3000;
+
+export function ffmpegPath(): string | null {
+  return process.env.FFMPEG_PATH || Bun.which("ffmpeg");
+}
+
+export function loadMedia(court: number): MediaConfig {
+  return { ...defaultMedia, ...(getSetting<Partial<MediaConfig>>(`media:${court}`) ?? {}) };
+}
+
+async function eachChunk(stream: unknown, handle: (chunk: Uint8Array) => void): Promise<void> {
+  const reader = (stream as ReadableStream<Uint8Array>).getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    handle(value);
+  }
+}
+
+/** One court's running stream. */
+export class Stream {
+  config: MediaConfig;
+  status: MediaStatus = { state: "off", message: "" };
+  init: Uint8Array | null = null;
+  codecs: string | null = null;
+
+  private proc: ReturnType<typeof Bun.spawn> | null = null;
+  private restart: ReturnType<typeof setTimeout> | undefined;
+  private generation = 0;
+  private bytes = 0;
+  private fragments = 0;
+  private since = 0;
+
+  constructor(
+    readonly court: number,
+    private events: { init: () => void; fragment: (data: Uint8Array) => void; status: () => void },
+  ) {
+    this.config = loadMedia(court);
+    if (this.config.enabled) this.start();
+  }
+
+  apply(config: MediaConfig): void {
+    this.config = config;
+    setSetting(`media:${this.court}`, config);
+    this.stop();
+    if (config.enabled) this.start();
+    else this.setStatus("off", "");
+  }
+
+  stop(): void {
+    this.generation++;
+    clearTimeout(this.restart);
+    this.proc?.kill();
+    this.proc = null;
+    this.init = null;
+    this.codecs = null;
+  }
+
+  private setStatus(state: MediaStatus["state"], message: string): void {
+    this.status = { state, message };
+    this.events.status();
+  }
+
+  /** Bitrate and fragment rate since the last call, for the status line. */
+  measure(): void {
+    if (this.status.state !== "live") return;
+    const seconds = (Date.now() - this.since) / 1000;
+    if (seconds < 1) return;
+    const kbps = Math.round((this.bytes * 8) / 1000 / seconds);
+    const every = this.fragments ? (seconds / this.fragments).toFixed(1) : "?";
+    this.status = { state: "live", message: `${kbps} kbps, a keyframe every ${every} s` };
+    this.bytes = 0;
+    this.fragments = 0;
+    this.since = Date.now();
+    this.events.status();
+  }
+
+  private start(): void {
+    const ffmpeg = ffmpegPath();
+    if (!ffmpeg) return this.setStatus("error", "FFmpeg was not found on this PC. Install it and restart the scoreboard.");
+    if (!this.config.camera) return this.setStatus("error", "Enter the camera address.");
+
+    const generation = ++this.generation;
+    this.setStatus("starting", "Connecting to the camera…");
+    const proc = Bun.spawn([ffmpeg, ...ffmpegArgs(this.config)], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    this.proc = proc;
+
+    const fragmenter = new Fragmenter(
+      (init) => {
+        const { codecs, problem } = codecsOf(init);
+        if (!codecs) {
+          this.setStatus("error", problem!);
+          proc.kill();
+          return;
+        }
+        this.init = init;
+        this.codecs = codecs;
+        this.since = Date.now();
+        this.bytes = 0;
+        this.fragments = 0;
+        this.setStatus("live", "Receiving");
+        this.events.init();
+      },
+      (fragment) => {
+        this.bytes += fragment.length;
+        this.fragments++;
+        this.events.fragment(fragment);
+      },
+    );
+
+    // Keep the last thing FFmpeg complained about, to show if it stops.
+    let lastError = "";
+    (async () => {
+      const decoder = new TextDecoder();
+      await eachChunk(proc.stderr, (chunk) => {
+        const lines = decoder.decode(chunk).split(/[\r\n]+/).filter((line) => line.trim());
+        if (lines.length) lastError = lines.at(-1)!.replace(/^\[[^\]]+\]\s*/, "").slice(0, 200);
+      });
+    })().catch(() => {});
+
+    (async () => {
+      try {
+        await eachChunk(proc.stdout, (chunk) => {
+          if (generation === this.generation) fragmenter.push(chunk);
+        });
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : lastError;
+      }
+      await proc.exited;
+      if (generation !== this.generation) return; // stopped on purpose
+      this.init = null;
+      this.codecs = null;
+      if (this.status.state !== "error") {
+        this.setStatus("error", `The feed stopped${lastError ? `: ${lastError}` : "."} Trying again…`);
+      }
+      this.events.init(); // tells displays the stream has gone
+      this.restart = setTimeout(() => generation === this.generation && this.start(), RESTART_MS);
+    })();
+  }
+}
+
+/** Sound inputs FFmpeg can see on this PC, for the microphone list. */
+export function audioDevices(): Promise<string[]> {
+  // Asking FFmpeg takes a moment, and every court's settings want the same
+  // answer, so one answer is shared for a short while.
+  if (!deviceList || Date.now() - deviceListAt > 15000) {
+    deviceListAt = Date.now();
+    deviceList = listAudioDevices().catch(() => []);
+  }
+  return deviceList;
+}
+
+let deviceList: Promise<string[]> | null = null;
+let deviceListAt = 0;
+
+async function listAudioDevices(): Promise<string[]> {
+  const ffmpeg = ffmpegPath();
+  if (!ffmpeg) return [];
+  const format = process.platform === "win32" ? "dshow" : process.platform === "darwin" ? "avfoundation" : null;
+  if (!format) return ["default"];
+  const proc = Bun.spawn([ffmpeg, "-hide_banner", "-f", format, "-list_devices", "true", "-i", format === "dshow" ? "dummy" : ""], {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const output = await new Response(proc.stderr as ReadableStream<Uint8Array>).text();
+  const names: string[] = [];
+  if (format === "dshow") {
+    for (const line of output.split("\n")) {
+      const found = line.match(/"([^"]+)"\s+\(audio\)/);
+      if (found) names.push(found[1]!);
+    }
+  } else {
+    const audio = output.split("AVFoundation audio devices:")[1] ?? "";
+    for (const line of audio.split("\n")) {
+      const found = line.match(/\]\s+\[\d+\]\s+(.+)$/);
+      // Newer FFmpeg adds an internal id after the name; the name alone selects the device.
+      if (found) names.push(found[1]!.replace(/\s+\[uid:[^\]]*\]\s*$/, "").trim());
+    }
+  }
+  return names;
+}

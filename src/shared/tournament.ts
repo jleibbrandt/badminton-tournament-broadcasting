@@ -19,6 +19,29 @@ export interface TPlayer {
   id: string;
   name: string;
   country: string;
+  /** Id of an uploaded portrait, served at /photos/<id>. */
+  photo?: string;
+}
+
+/** A full-screen graphic put on air over a court's picture. */
+export type Panel =
+  | { kind: "versus" | "result"; matchId: string }
+  /** "Coming up next" on a court, between matches. */
+  | { kind: "next"; matchId: string }
+  /** The bracket of an event from a given round onwards. Early rounds are too
+   *  big for one screen, so they are shown a part at a time (0 = the top). */
+  | { kind: "bracket"; eventId: string; fromRound: number; part?: number };
+
+/** How much the score bug shows: the full score, the players' names only
+ *  (for when nobody is keeping score), or nothing at all. */
+export type BugMode = "score" | "names" | "off";
+export const BUG_MODES: BugMode[] = ["score", "names", "off"];
+
+/** What a court's graphics output is showing. */
+export interface CourtGraphics {
+  /** The score bug in the corner. */
+  bug: BugMode;
+  panel: Panel | null;
 }
 
 export interface Entry {
@@ -62,7 +85,14 @@ export interface TMatch {
   court: number | null;
   /** Free text, e.g. "10:30". */
   time: string;
+  /** Place in its court's queue of matches to come; lower plays sooner. */
+  order?: number;
   status: MatchStatus;
+  /** True from when a live match is called to court until play starts: the
+   *  players are warming up, the server can be chosen, but no point counts yet. */
+  warmup?: boolean;
+  /** When the score last changed, for timing intervals. */
+  lastActionAt?: number;
   actions: Action[];
   winner: Side | null;
   walkover: boolean;
@@ -78,12 +108,15 @@ export interface Tournament {
   players: TPlayer[];
   events: TEvent[];
   matches: TMatch[];
+  /** Per court, keyed by court number. Courts not listed show the bug only. */
+  graphics?: Record<string, CourtGraphics>;
 }
 
 export type TCommand =
   | { t: "tournament"; name: string; courts: number }
   | { t: "addPlayers"; players: { name: string; country: string }[] }
-  | { t: "updatePlayer"; id: string; name: string; country: string }
+  | { t: "updatePlayer"; id: string; name: string; country: string; photo?: string | null }
+  | { t: "graphics"; court: number; bug?: BugMode; panel?: Panel | null }
   | { t: "removePlayer"; id: string }
   | { t: "addEvent"; name: string; type: EventType; format: string }
   | { t: "updateEvent"; id: string; name: string; format: string }
@@ -95,7 +128,16 @@ export type TCommand =
   | { t: "clearDraw"; eventId: string }
   | ImportDraw
   | { t: "schedule"; matchId: string; court: number | null; time: string }
+  /** Sends several matches to a court at once, at the end of its queue in the order given. */
+  | { t: "assign"; matchIds: string[]; court: number | null }
+  /** Moves a match one place up (-1) or down (1) its court's queue. */
+  | { t: "queueMove"; matchId: string; by: -1 | 1 }
+  /** Calls a match to its court: it goes live, in warm-up. */
   | { t: "start"; matchId: string }
+  /** Ends the warm-up: points now count. */
+  | { t: "play"; matchId: string }
+  /** Takes back a confirmed result and carries on scoring the match. */
+  | { t: "unfinish"; matchId: string }
   | { t: "score"; matchId: string; command: Action | { t: "undo" } }
   | { t: "finish"; matchId: string }
   | { t: "result"; matchId: string; scores: [number, number][] }
@@ -184,6 +226,24 @@ export function roundName(doc: Tournament, match: TMatch): string {
   return `Round of ${inRound * 2}`;
 }
 
+/** An event's name for viewers: imported draws are named by code ("MS",
+ *  "MS - Qualification"), which reads better spelled out. */
+export function eventTitle(event: TEvent): string {
+  const full = EVENT_NAMES[event.type];
+  if (event.name === event.type) return full;
+  const rest = event.name.match(new RegExp(`^${event.type}\\s*-\\s*(.+)$`))?.[1];
+  return rest ? `${full} ${rest}` : event.name;
+}
+
+/** The round as captioned on graphics, where the event type is already shown
+ *  alongside: adds whatever else the event's name says, e.g. "U19 Final". */
+function roundCaption(doc: Tournament, event: TEvent, match: TMatch): string {
+  const round = roundName(doc, match);
+  const extra = eventTitle(event).replace(EVENT_NAMES[event.type], "").trim();
+  const repeated = /qualif/i.test(extra) && /qualif/i.test(round);
+  return extra && !repeated ? `${extra} ${round}` : round;
+}
+
 /** The match in the form the scoring engine and the display understand. */
 export function toScoringMatch(doc: Tournament, match: TMatch): Match {
   const event = doc.events.find((e) => e.id === match.eventId)!;
@@ -192,20 +252,65 @@ export function toScoringMatch(doc: Tournament, match: TMatch): Match {
     const ids = findEntry(doc, entryId)?.players ?? [];
     return Array.from({ length: size }, (_, i) => {
       const player = doc.players.find((p) => p.id === ids[i]);
-      return { name: player?.name ?? "", country: player?.country ?? "" };
+      return { name: player?.name ?? "", country: player?.country ?? "", ...(player?.photo ? { photo: player.photo } : {}) };
     });
   };
   return {
     id: match.id,
     config: {
       title: doc.name,
-      round: `${event.name === EVENT_NAMES[event.type] ? "" : event.name + " "}${roundName(doc, match)}`.trim(),
+      round: roundCaption(doc, event, match),
       event: event.type,
       format: event.format,
       teams: [team(match.sides[0]), team(match.sides[1])],
     },
     actions: match.actions,
   };
+}
+
+/** Sorts matches into the order they would be played: live matches first,
+ *  then by scheduled time, then qualifying before main draws, earlier rounds
+ *  before later ones, and finished matches last. */
+export function orderOfPlay(doc: Tournament): (a: TMatch, b: TMatch) => number {
+  const eventOrder = new Map(doc.events.map((e, i) => [e.id, i]));
+  const qualifying = new Map(doc.events.map((e) => [e.id, isQualifying(e) ? 0 : 1]));
+  // Events differ in size, so compare rounds by how many matches they hold:
+  // a round of 64 is played before another event's round of 32.
+  const roundSize = new Map<string, number>();
+  for (const m of doc.matches) {
+    const key = `${m.eventId}:${m.round}`;
+    roundSize.set(key, (roundSize.get(key) ?? 0) + 1);
+  }
+  const size = (m: TMatch) => roundSize.get(`${m.eventId}:${m.round}`) ?? 0;
+  const status = (m: TMatch) => (m.status === "live" ? 0 : m.status === "done" ? 2 : 1);
+  return (a, b) =>
+    status(a) - status(b) ||
+    (a.time || "~").localeCompare(b.time || "~") ||
+    qualifying.get(a.eventId)! - qualifying.get(b.eventId)! ||
+    size(b) - size(a) ||
+    eventOrder.get(a.eventId)! - eventOrder.get(b.eventId)! ||
+    a.round - b.round ||
+    a.index - b.index;
+}
+
+const isReady = (m: TMatch): boolean => !m.bye && !!m.sides[0] && !!m.sides[1];
+
+/** The matches waiting to be played on a court, soonest first. */
+export function courtQueue(doc: Tournament, court: number): TMatch[] {
+  const inPlayOrder = orderOfPlay(doc);
+  return doc.matches
+    .filter((m) => m.court === court && m.status === "scheduled" && !m.bye)
+    .sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || inPlayOrder(a, b));
+}
+
+/** The match that should go on a court next: the first in its queue that has
+ *  both sides, or failing that a suggestion, the next match in order of play
+ *  that has not been given a court. */
+export function nextForCourt(doc: Tournament, court: number): { match: TMatch; suggested: boolean } | null {
+  const queued = courtQueue(doc, court).find(isReady);
+  if (queued) return { match: queued, suggested: false };
+  const free = doc.matches.filter((m) => m.status === "scheduled" && m.court === null && isReady(m)).sort(orderOfPlay(doc));
+  return free[0] ? { match: free[0], suggested: true } : null;
 }
 
 /** What a court's display should show: the live match, otherwise the match
@@ -218,6 +323,140 @@ export function courtMatch(doc: Tournament, court: number): TMatch | null {
     .filter((m) => m.status === "done" && m.actions.length > 0)
     .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
   return finished[0] ?? null;
+}
+
+// --------------------------------------------------------------- graphics
+
+export function courtGraphics(doc: Tournament, court: number): CourtGraphics {
+  const saved = doc.graphics?.[court];
+  if (!saved) return { bug: "score", panel: null };
+  // Tournaments saved before the bug had modes stored a plain on/off.
+  const legacy = saved.bug as unknown;
+  const bug: BugMode = BUG_MODES.includes(saved.bug) ? saved.bug : legacy === false ? "off" : "score";
+  return { bug, panel: saved.panel ?? null };
+}
+
+/** The bracket panel for the part of the draw a match sits in, from its round on. */
+export function bracketAround(doc: Tournament, match: TMatch): Panel {
+  const inRound = doc.matches.filter((m) => m.eventId === match.eventId && m.round === match.round).length;
+  const parts = bracketParts(inRound);
+  return {
+    kind: "bracket",
+    eventId: match.eventId,
+    fromRound: match.round,
+    part: Math.min(parts - 1, Math.floor(match.index / Math.ceil(inRound / parts))),
+  };
+}
+
+export interface BracketSide {
+  name: string;
+  /** Flag codes, one per distinct country in the entry. */
+  flags: string[];
+  seed: number | null;
+  won: boolean;
+  /** Points per game, or empty before a result. */
+  scores: number[];
+}
+
+/** A panel with everything a display needs to draw it. */
+export type PanelView =
+  | { kind: "versus"; match: Match }
+  | { kind: "next"; match: Match; court: number | null }
+  | { kind: "result"; match: Match; winner: Side; walkover: boolean }
+  | {
+      kind: "bracket";
+      title: string;
+      /** True when the first column is long enough to need smaller type. */
+      compact: boolean;
+      rounds: { name: string; matches: { sides: [BracketSide, BracketSide]; live: boolean }[] }[];
+    };
+
+/** The most matches a bracket column holds at full size. */
+const BRACKET_FULL_SIZE = 8;
+
+/** How many parts a bracket is shown in when it starts from a round with
+ *  this many matches: up to 8 fit on one screen at full size, a round of 32
+ *  or 64 is shown as a top and bottom half, and anything larger in sixteens. */
+export function bracketParts(matches: number): number {
+  if (matches <= 8) return 1;
+  if (matches <= 32) return 2;
+  return Math.ceil(matches / 16);
+}
+
+/** Rounds of a knockout event that a bracket graphic can start from, and how
+ *  many parts each is shown in. */
+export function bracketStartRounds(doc: Tournament, eventId: string): { round: number; name: string; parts: number }[] {
+  const matches = eventMatches(doc, eventId);
+  return [...new Set(matches.map((m) => m.round))]
+    .map((round) => matches.filter((m) => m.round === round))
+    .map((inRound) => ({ round: inRound[0]!.round, name: roundName(doc, inRound[0]!), parts: bracketParts(inRound.length) }));
+}
+
+/** "Top half", "Bottom half", or "Part 2 of 4". */
+export function bracketPartName(part: number, parts: number): string {
+  if (parts <= 1) return "";
+  if (parts === 2) return part === 0 ? "Top half" : "Bottom half";
+  return `Part ${part + 1} of ${parts}`;
+}
+
+/** Resolves a panel into its drawable form, or null if what it refers to has gone. */
+export function resolvePanel(doc: Tournament, panel: Panel | null): PanelView | null {
+  if (!panel) return null;
+  if (panel.kind === "bracket") {
+    const ev = doc.events.find((e) => e.id === panel.eventId);
+    if (!ev) return null;
+    const starts = bracketStartRounds(doc, ev.id);
+    if (!starts.length) return null;
+    const start = starts.find((s) => s.round === panel.fromRound) ?? starts[0]!;
+    const all = eventMatches(doc, ev.id);
+    const first = all.filter((m) => m.round === start.round);
+    const part = Math.min(panel.part ?? 0, start.parts - 1);
+    const perPart = Math.ceil(first.length / start.parts);
+
+    const side = (m: TMatch, s: Side): BracketSide => {
+      const entry = findEntry(doc, m.sides[s]);
+      const players = (entry?.players ?? []).map((id) => doc.players.find((p) => p.id === id));
+      return {
+        name: entryName(doc, m.sides[s]) || (m.bye ? "Bye" : ""),
+        flags: [...new Set(players.map((p) => p?.country ?? "").filter(Boolean))],
+        seed: entry?.seed ?? null,
+        won: m.winner === s,
+        scores: m.scores.map((g) => g[s]),
+      };
+    };
+
+    // Follow this part of the draw forward: each round has half the matches of
+    // the one before. A part stops at the match its winner comes out of; the
+    // whole bracket carries on to the end.
+    const rounds: Extract<PanelView, { kind: "bracket" }>["rounds"] = [];
+    let from = part * perPart;
+    let count = Math.min(perPart, first.length - from);
+    for (let round = start.round; count >= 1; round++) {
+      const inRound = all.filter((m) => m.round === round && m.index >= from && m.index < from + count);
+      if (!inRound.length) break;
+      rounds.push({
+        name: roundName(doc, inRound[0]!),
+        matches: inRound.map((m) => ({ sides: [side(m, 0), side(m, 1)], live: m.status === "live" })),
+      });
+      if (count === 1 && start.parts > 1) break;
+      from = Math.floor(from / 2);
+      count = Math.ceil(count / 2);
+      if (inRound.length === 1) count = 1;
+    }
+    const partName = bracketPartName(part, start.parts);
+    return {
+      kind: "bracket",
+      title: `${doc.name} \u2013 ${eventTitle(ev)}${partName ? ` \u2013 ${partName}` : ""}`,
+      compact: perPart > BRACKET_FULL_SIZE,
+      rounds,
+    };
+  }
+  const m = doc.matches.find((x) => x.id === panel.matchId);
+  if (!m || !m.sides[0] || !m.sides[1]) return null;
+  if (panel.kind === "versus") return { kind: "versus", match: toScoringMatch(doc, m) };
+  if (panel.kind === "next") return { kind: "next", match: toScoringMatch(doc, m), court: m.court };
+  if (m.status !== "done" || m.winner === null) return null;
+  return { kind: "result", match: toScoringMatch(doc, m), winner: m.winner, walkover: m.walkover };
 }
 
 export interface Standing {
@@ -461,8 +700,14 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
     doc.matches.some((m) => m.eventId === eventId && !m.bye && (m.status !== "scheduled" || m.actions.length > 0));
   const isKnockout = (m: TMatch) => event(m.eventId)?.draw === "knockout";
 
+  /** The position after the last match in a court's queue. */
+  const queueEnd = (court: number): number =>
+    Math.max(-1, ...doc.matches.filter((o) => o.court === court && o.status === "scheduled").map((o) => o.order ?? -1)) + 1;
+
   const complete = (m: TMatch, winner: Side, scores: [number, number][], walkover: boolean) => {
     m.status = "done";
+    m.warmup = false;
+    delete m.order;
     m.winner = winner;
     m.scores = scores;
     m.walkover = walkover;
@@ -495,6 +740,42 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
       if (!player) return refuse("Player not found.");
       player.name = text(command.name, 60) || player.name;
       player.country = country(command.country);
+      if (command.photo === null) delete player.photo;
+      else if (typeof command.photo === "string") player.photo = command.photo.replace(/[^a-z0-9-]/gi, "").slice(0, 40);
+      return done();
+    }
+
+    case "graphics": {
+      const court = Math.trunc(Number(command.court));
+      if (!(court >= 1 && court <= doc.courts)) return refuse("No such court.");
+      const current = courtGraphics(doc, court);
+      const next: CourtGraphics = { ...current };
+      if (command.bug !== undefined) {
+        if (!BUG_MODES.includes(command.bug)) return refuse("Unknown score bug setting.");
+        next.bug = command.bug;
+      }
+      if (command.panel === null) next.panel = null;
+      else if (command.panel) {
+        const panel = command.panel;
+        if (panel.kind === "bracket") {
+          const ev = event(panel.eventId);
+          if (!ev || ev.draw !== "knockout") return refuse("Only a knockout event has a bracket to show.");
+          next.panel = {
+            kind: "bracket",
+            eventId: ev.id,
+            fromRound: Math.max(1, Math.trunc(Number(panel.fromRound)) || 1),
+            part: Math.max(0, Math.trunc(Number(panel.part)) || 0),
+          };
+        } else if (panel.kind === "versus" || panel.kind === "result" || panel.kind === "next") {
+          const m = match(panel.matchId);
+          if (!m || !m.sides[0] || !m.sides[1]) return refuse("That match does not have both sides yet.");
+          if (panel.kind === "result" && m.status !== "done") return refuse("That match has no result yet.");
+          next.panel = { kind: panel.kind, matchId: m.id };
+        } else {
+          return refuse("Unknown graphic.");
+        }
+      }
+      doc.graphics = { ...doc.graphics, [court]: next };
       return done();
     }
     case "removePlayer": {
@@ -663,9 +944,37 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
       const court = command.court === null ? null : Math.trunc(Number(command.court));
       if (court !== null && !(court >= 1 && court <= doc.courts)) return refuse("No such court.");
       if (m.status === "live" && court !== m.court) return refuse("Finish the match before moving it to another court.");
-      m.court = court;
+      if (court !== m.court) {
+        m.court = court;
+        // A match new to a court joins the end of its queue.
+        if (court === null) delete m.order;
+        else m.order = queueEnd(court);
+      }
       m.time = text(command.time, 20);
       return done(m.id);
+    }
+    case "assign": {
+      const court = command.court === null ? null : Math.trunc(Number(command.court));
+      if (court !== null && !(court >= 1 && court <= doc.courts)) return refuse("No such court.");
+      for (const id of Array.isArray(command.matchIds) ? command.matchIds : []) {
+        const m = match(id);
+        if (!m || m.status !== "scheduled" || m.bye) continue;
+        m.court = court;
+        if (court === null) delete m.order;
+        else m.order = queueEnd(court);
+      }
+      return done();
+    }
+    case "queueMove": {
+      const m = match(command.matchId);
+      if (!m || m.court === null || m.status !== "scheduled") return refuse("That match is not in a court's queue.");
+      const queue = courtQueue(doc, m.court);
+      const from = queue.findIndex((q) => q.id === m.id);
+      const to = from + (command.by === -1 ? -1 : 1);
+      if (to < 0 || to >= queue.length) return { doc: input };
+      [queue[from], queue[to]] = [queue[to]!, queue[from]!];
+      queue.forEach((q, i) => (q.order = i));
+      return done();
     }
     case "start": {
       const m = match(command.matchId);
@@ -677,17 +986,53 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
         return refuse(`Court ${m.court} already has a live match.`);
       }
       m.status = "live";
+      // A match that already has a score is being resumed, not warmed up for.
+      m.warmup = m.actions.length === 0;
+      delete m.order;
+      return done();
+    }
+    case "play": {
+      const m = match(command.matchId);
+      if (!m) return refuse("Match not found.");
+      if (m.status !== "live") return refuse("This match is not live.");
+      if (!m.warmup) return { doc: input };
+      m.warmup = false;
+      m.lastActionAt = env.now();
       return done(m.id);
     }
     case "score": {
       const m = match(command.matchId);
       if (!m) return refuse("Match not found.");
       if (m.status !== "live") return refuse("This match is not live.");
+      // During the warm-up the first server can be chosen, and nothing else.
+      if (m.warmup && command.command.t !== "serve") return refuse("Play has not started yet.");
       const before = toScoringMatch(doc, m);
       const after = applyCommand(before, command.command);
       if (after === before) return { doc: input };
       m.actions = after.actions;
+      m.lastActionAt = env.now();
       return done(m.id);
+    }
+    case "unfinish": {
+      const m = match(command.matchId);
+      if (!m) return refuse("Match not found.");
+      if (m.status !== "done" || m.bye || m.walkover) return refuse("Only a scored result can be taken back.");
+      if (m.court !== null && doc.matches.some((o) => o.status === "live" && o.court === m.court)) {
+        return refuse(`Court ${m.court} already has another match on it.`);
+      }
+      if (isKnockout(m)) {
+        const next = nextMatch(doc.matches, m);
+        if (next) {
+          if (next.status !== "scheduled" || next.actions.length > 0) return refuse("The winner's next match has already started.");
+          next.sides[m.index % 2] = null;
+        }
+      }
+      m.status = "live";
+      m.warmup = false;
+      m.winner = null;
+      m.scores = [];
+      m.finishedAt = null;
+      return done();
     }
     case "finish": {
       const m = match(command.matchId);

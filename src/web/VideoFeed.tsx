@@ -1,0 +1,257 @@
+// A court's experimental video feed: the camera and sound that the app brings
+// into the graphics page itself, instead of OBS sources. The settings are kept
+// per court on this PC, not per tournament, so they are entered once.
+// VideoFeed is the settings form; VideoStatus is the on/off line beside the
+// on-air controls.
+import { useEffect, useState } from "react";
+import type { MediaConfig, MediaStatus } from "../shared/protocol";
+
+interface MediaState {
+  config: MediaConfig;
+  status: MediaStatus;
+  ffmpeg: boolean;
+}
+
+const STATE_LABEL: Record<MediaStatus["state"], string> = {
+  off: "Off",
+  starting: "Starting",
+  live: "Live",
+  error: "Problem",
+};
+
+function saveMedia(court: number, config: MediaConfig): Promise<MediaState> {
+  return fetch(`/api/media/${court}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(config),
+  }).then((r) => r.json());
+}
+
+// What was last heard from the server, so coming back to a tab shows the feed
+// controls at once instead of waiting for the next answer.
+const lastState = new Map<number, MediaState>();
+let lastDevices: string[] = [];
+
+/** Fetches the feed state ahead of time, so the tabs that show it open without a wait. */
+export function preloadMedia(courts: number[]): void {
+  for (const court of courts) {
+    fetch(`/api/media/${court}`)
+      .then((r) => r.json())
+      .then((state: MediaState) => lastState.set(court, state))
+      .catch(() => {});
+  }
+  fetch("/api/media-devices")
+    .then((r) => r.json())
+    .then((names: string[]) => (lastDevices = names))
+    .catch(() => {});
+}
+
+/** Keeps a court's feed state fresh while the component is on screen. */
+function useMedia(court: number): [MediaState | null, (next: MediaState) => void] {
+  const [state, setLocal] = useState<MediaState | null>(lastState.get(court) ?? null);
+  const setState = (next: MediaState) => {
+    lastState.set(court, next);
+    setLocal(next);
+  };
+  useEffect(() => {
+    let stopped = false;
+    const load = () =>
+      fetch(`/api/media/${court}`)
+        .then((r) => r.json())
+        .then((next: MediaState) => !stopped && setState(next))
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 3000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [court]);
+  return [state, setState];
+}
+
+function StatusText({ status }: { status: MediaStatus }) {
+  return (
+    <span className={status.state === "error" ? "import-error" : "muted"}>
+      {STATE_LABEL[status.state]}
+      {status.message && ` – ${status.message}`}
+    </span>
+  );
+}
+
+/** The feed's state with an on/off button, for the Broadcast tab. */
+export function VideoStatus({ court, settingsHref }: { court: number; settingsHref: string }) {
+  const [state, setState] = useMedia(court);
+  if (!state) return null;
+  const configured = !!state.config.camera;
+  const toggle = () =>
+    saveMedia(court, { ...state.config, enabled: !state.config.enabled })
+      .then(setState)
+      .catch(() => {});
+  return (
+    <div className="row">
+      {configured ? (
+        <>
+          <button className={state.config.enabled ? "small go" : "small"} onClick={toggle}>
+            {state.config.enabled ? "On" : "Off"}
+          </button>
+          <StatusText status={state.status} />
+        </>
+      ) : (
+        <span className="muted">Not set up.</span>
+      )}
+      <a className="quiet-link" href={settingsHref}>
+        {configured ? "Change in Settings" : "Set up in Settings"}
+      </a>
+    </div>
+  );
+}
+
+/** The settings form for one court's feed, for the Settings tab. */
+export function VideoFeed({ court }: { court: number }) {
+  const [state, setState] = useMedia(court);
+  const [draft, setDraft] = useState<MediaConfig | null>(state?.config ?? null);
+  const [devices, setDevices] = useState<string[]>(lastDevices);
+  const [saving, setSaving] = useState(false);
+
+  // The form starts from the saved settings and is then the user's to edit.
+  useEffect(() => {
+    if (state && !draft) setDraft(state.config);
+  }, [state]);
+  useEffect(() => {
+    fetch("/api/media-devices")
+      .then((r) => r.json())
+      .then((names: string[]) => {
+        lastDevices = names;
+        setDevices(names);
+      })
+      .catch(() => {});
+  }, []);
+
+  const save = async (config: MediaConfig) => {
+    setSaving(true);
+    try {
+      const next = await saveMedia(court, config);
+      setState(next);
+      setDraft(next.config);
+    } catch {
+      // The status line keeps showing the last known state.
+    }
+    setSaving(false);
+  };
+
+  const set = (patch: Partial<MediaConfig>) => draft && setDraft({ ...draft, ...patch });
+  // Whether the feed is on is changed by the buttons, not by editing the form.
+  const changed =
+    !!draft && !!state && JSON.stringify({ ...draft, enabled: false }) !== JSON.stringify({ ...state.config, enabled: false });
+
+  return (
+    <section className="video-feed">
+      <h3>Court {court}</h3>
+      {draft && state && (
+        <div className="stack">
+          {!state.ffmpeg && (
+            <p className="import-error">FFmpeg was not found on this PC. Install it, then restart the scoreboard.</p>
+          )}
+
+          <div className="row">
+            <label className="grow">
+              Camera address
+              <input
+                placeholder="rtsp://user:password@192.168.1.30:554/stream1"
+                value={draft.camera}
+                onChange={(e) => set({ camera: e.target.value })}
+              />
+            </label>
+            <button type="button" onClick={() => set({ camera: "test" })}>
+              Use test card
+            </button>
+          </div>
+
+          <div className="row">
+            <label className="grow">
+              Picture
+              <select value={draft.video} onChange={(e) => set({ video: e.target.value as MediaConfig["video"] })}>
+                <option value="copy">Pass through (camera must send H.264)</option>
+                <option value="encode">Re-encode (more work for this PC)</option>
+              </select>
+            </label>
+            {draft.video === "encode" && (
+              <label className="narrow">
+                Bitrate (kbps)
+                <input
+                  type="number"
+                  min={500}
+                  max={30000}
+                  step={500}
+                  value={draft.bitrateKbps}
+                  onChange={(e) => set({ bitrateKbps: Number(e.target.value) })}
+                />
+              </label>
+            )}
+          </div>
+
+          <div className="row">
+            <label className="grow">
+              Sound for this court
+              {/* One list: the camera's own sound, or any microphone this PC can see. */}
+              <select
+                value={draft.audio === "device" ? `device:${draft.audioDevice}` : draft.audio}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (value.startsWith("device:")) set({ audio: "device", audioDevice: value.slice(7) });
+                  else set({ audio: value as "camera" | "none" });
+                }}
+              >
+                <option value="camera">The camera's own sound</option>
+                {[...new Set([...devices, draft.audio === "device" ? draft.audioDevice : ""].filter(Boolean))].map(
+                  (name) => (
+                    <option key={name} value={`device:${name}`}>
+                      Microphone: {name}
+                    </option>
+                  ),
+                )}
+                <option value="none">No sound</option>
+              </select>
+            </label>
+            {draft.audio === "device" && (
+              <label className="narrow">
+                Delay (ms)
+                <input
+                  type="number"
+                  min={-5000}
+                  max={5000}
+                  step={10}
+                  value={draft.audioDelayMs}
+                  onChange={(e) => set({ audioDelayMs: Number(e.target.value) })}
+                />
+              </label>
+            )}
+          </div>
+          {draft.audio === "device" && (
+            <p className="hint">
+              A camera's picture arrives later than a microphone's sound. Raise the delay until a clap is heard as
+              it is seen.
+            </p>
+          )}
+
+          <div className="row">
+            <button className="go" disabled={saving || !changed} onClick={() => save({ ...draft, enabled: state.config.enabled })}>
+              Save
+            </button>
+            {state.config.enabled ? (
+              <button disabled={saving} onClick={() => save({ ...draft, enabled: false })}>
+                Stop feed
+              </button>
+            ) : (
+              <button disabled={saving || !draft.camera} onClick={() => save({ ...draft, enabled: true })}>
+                {changed ? "Save and start feed" : "Start feed"}
+              </button>
+            )}
+            <StatusText status={state.status} />
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

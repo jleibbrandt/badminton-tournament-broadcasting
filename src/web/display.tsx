@@ -1,10 +1,12 @@
-// The scoreboard graphic for one court (?court=, default 1). Used as an OBS
-// browser source (transparent background, sized by ?zoom=) or full screen on
-// a TV (?layout=tv). It shows nothing when the court has no match.
+// Displays for one court (?court=, default 1) other than the broadcast
+// graphics (see graphics.tsx): the score bug on its own as a small OBS
+// browser source (transparent, sized by ?zoom=), and a full-screen scoreboard
+// for a TV at the venue (?layout=tv).
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { deriveView, EVENT_NAMES, type Match, type MatchView, type Side } from "../shared/scoring";
 import type { CourtMessage } from "../shared/protocol";
+import { deriveView, type Match, type Side } from "../shared/scoring";
+import { matchCaption, ScoreBug } from "./Bug";
 import { useSocket } from "./socket";
 
 const params = new URLSearchParams(location.search);
@@ -12,30 +14,71 @@ const tv = params.get("layout") === "tv";
 const zoom = Number(params.get("zoom")) || 1;
 const court = Math.max(1, Math.trunc(Number(params.get("court"))) || 1);
 
-function Row({ match, view, side }: { match: Match; view: MatchView; side: Side }) {
-  const players = match.config.teams[side];
-  // A pair from the same country shows one flag, as on tour broadcasts.
-  const sameCountry = players.every((p) => p.country === players[0]!.country);
-  const serving = view.phase === "playing" && view.servingSide === side;
-  return (
-    <div className="row">
-      <div className="players">
-        {players.map((p, i) => (
-          <div key={i} className="player">
-            <span className="flag">
-              {p.country && (!sameCountry || i === 0) && <img src={`/flags/${p.country}.svg`} alt="" />}
-            </span>
-            <span className="name">{p.name || " "}</span>
-          </div>
-        ))}
+/** The scoreboard for a TV at the venue (?layout=tv). It fills the whole
+ *  screen, whatever its size, and is built to be read from across a hall
+ *  rather than laid over a picture. */
+function TvBoard({ match }: { match: Match | null }) {
+  if (!match) {
+    return (
+      <div className="tv-board">
+        <div className="tv-head">
+          <span>Court {court}</span>
+        </div>
+        <div className="tv-empty">No match on court</div>
       </div>
-      <div className={serving ? "serve on" : "serve"} />
-      {view.games.map((game, i) => {
-        const live = i === view.current && game.winner === null;
-        const lost = game.winner !== null && game.winner !== side;
+    );
+  }
+  const view = deriveView(match);
+  const status =
+    view.phase === "matchOver"
+      ? "Final score"
+      : view.matchPoint !== null
+        ? "Match point"
+        : view.gamePoint !== null
+          ? "Game point"
+          : view.interval
+            ? "Interval"
+            : "";
+  // Names share the row with the flag and the score cells, and must fit on one
+  // line each, so their size follows the longest name and the room left over.
+  const lines = match.config.teams[0].length;
+  const longest = Math.max(4, ...match.config.teams.flat().map((p) => p.name.length));
+  // Width left for names, in vw: the screen less the flag, serve marker and score cells.
+  const room = 100 - 13 - 6 - (view.games.length - 1) * 10 - 16;
+  const nameSize = `min(${lines > 1 ? 11 : 15}vh, ${(room / (longest * 0.56)).toFixed(2)}vw)`;
+
+  return (
+    <div className="tv-board">
+      <div className="tv-head">
+        <span>{matchCaption(match)}</span>
+        <span className={status ? "tv-status" : undefined}>{status || `Court ${court}`}</span>
+      </div>
+      {([0, 1] as Side[]).map((side) => {
+        const players = match.config.teams[side];
+        const flags = [...new Set(players.map((p) => p.country).filter(Boolean))];
+        const serving = view.phase === "playing" && view.servingSide === side;
         return (
-          <div key={i} className={`game${live ? " live" : ""}${lost ? " lost" : ""}`}>
-            {game.score[side]}
+          <div key={side} className={view.winner === side ? "tv-row winner" : "tv-row"}>
+            <div className="tv-flags">
+              {flags.map((code) => (
+                <img key={code} src={`/flags/${code}.svg`} alt="" />
+              ))}
+            </div>
+            <div className="tv-names" style={{ fontSize: nameSize }}>
+              {players.map((p, i) => (
+                <span key={i}>{p.name || "\u00a0"}</span>
+              ))}
+            </div>
+            <div className={serving ? "tv-serve on" : "tv-serve"} />
+            {view.games.map((game, i) => {
+              const live = i === view.current && game.winner === null;
+              const lost = game.winner !== null && game.winner !== side;
+              return (
+                <div key={i} className={`tv-game${live ? " live" : ""}${lost ? " lost" : ""}`}>
+                  {game.score[side]}
+                </div>
+              );
+            })}
           </div>
         );
       })}
@@ -48,19 +91,11 @@ function Display() {
   useSocket<CourtMessage, never>(`court=${court}`, (message) => {
     if (message.type === "court") setMatch(message.match);
   });
-  if (!match) return tv ? <div className="stage tv" /> : null;
-  const view = deriveView(match);
-  const { title, round, event } = match.config;
-  const caption = [title, EVENT_NAMES[event], round].filter(Boolean).join(" – ");
-  const note = view.matchPoint !== null ? "Match point" : view.gamePoint !== null ? "Game point" : "";
+  if (tv) return <TvBoard match={match} />;
+  if (!match) return null;
   return (
-    <div className={tv ? "stage tv" : "stage"} style={tv ? undefined : { fontSize: `${16 * zoom}px` }}>
-      <div className="board">
-        <div className="caption">{caption}</div>
-        <Row match={match} view={view} side={0} />
-        <Row match={match} view={view} side={1} />
-        {note && <div className="note">{note}</div>}
-      </div>
+    <div className="stage" style={{ fontSize: `${16 * zoom}px` }}>
+      <ScoreBug match={match} />
     </div>
   );
 }

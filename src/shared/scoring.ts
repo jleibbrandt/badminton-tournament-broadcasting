@@ -21,6 +21,8 @@ export interface Player {
   name: string;
   /** Flag code as used by /flags/<code>.svg (ISO 3166 alpha-2, lowercase), or "" for none. */
   country: string;
+  /** Id of an uploaded portrait, served at /photos/<id>. */
+  photo?: string;
 }
 
 export interface Format {
@@ -110,6 +112,13 @@ export interface MatchView {
   changeEnds: boolean;
   gamePoint: Side | null;
   matchPoint: Side | null;
+}
+
+/** How long the break now due lasts, in seconds: a minute at the mid-game
+ *  interval, two minutes between games. Null when play should be going on. */
+export function breakSeconds(view: MatchView): number | null {
+  if (view.phase === "gameOver") return 120;
+  return view.interval ? 60 : null;
 }
 
 export function isDoubles(event: EventType): boolean {

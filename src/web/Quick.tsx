@@ -1,5 +1,6 @@
-// Quick match: one stand-alone match with typed-in names, shown on court 1.
-// For a single streamed match where setting up a tournament is overkill.
+// Quick match: one stand-alone match with typed-in names, for a single
+// streamed match where setting up a tournament is overkill. This is its setup
+// screen; the match is then scored from the control panel of its court.
 import { useContext, useEffect, useState } from "react";
 import { QUICK, type AppMessage, type DocMessage } from "../shared/protocol";
 import {
@@ -15,16 +16,44 @@ import {
   type MatchConfig,
   type Side,
 } from "../shared/scoring";
-import { CopyField, CountrySelect, go, InfoContext } from "./common";
-import { Scoring } from "./Scoring";
+import { CopyField, CountrySelect, go, InfoContext, SettingsContext } from "./common";
 import { useSocket } from "./socket";
+import { VideoStatus } from "./VideoFeed";
 
-function Setup({ match, send, onDone }: { match: Match; send: (c: Command) => void; onDone: () => void }) {
+function Setup(props: {
+  match: Match;
+  /** True when arriving for the next match: the names start blank, the rest is kept. */
+  fresh: boolean;
+  court: number;
+  setCourt: (court: number) => void;
+  send: (c: Command) => void;
+  onDone: () => void;
+}) {
+  const { match, fresh, court, setCourt, send, onDone } = props;
   const info = useContext(InfoContext);
+  const { settings } = useContext(SettingsContext);
+  // The broadcast courts, plus the current one in case it has since been removed from them.
+  const courts = [...new Set([...settings.broadcastCourts, court])].sort((a, b) => a - b);
   const view = deriveView(match);
-  const [draft, setDraft] = useState<MatchConfig>(match.config);
+  // For the next match the tournament, round, event and court carry over; only the players change.
+  const starting = (config: MatchConfig) => (fresh ? cleanConfig({ ...config, teams: undefined }) : config);
+  const [draft, setDraft] = useState<MatchConfig>(() => starting(match.config));
   const saved = JSON.stringify(match.config);
-  useEffect(() => setDraft(match.config), [saved]);
+  useEffect(() => setDraft(starting(match.config)), [saved]);
+
+  // People who have played quick matches on this PC before, offered as you type.
+  const [recent, setRecent] = useState<{ name: string; country: string }[]>([]);
+  useEffect(() => {
+    fetch("/api/recent-players")
+      .then((r) => r.json())
+      .then(setRecent)
+      .catch(() => {});
+  }, [match.id]);
+  const setName = (side: Side, index: number, name: string) => {
+    // Picking a known player brings their flag with them.
+    const known = recent.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
+    setPlayer(side, index, known && !draft.teams[side][index]!.country ? { name, country: known.country } : { name });
+  };
 
   const game = view.games[view.current]!;
   const [score, setScore] = useState<[string, string]>([String(game.score[0]), String(game.score[1])]);
@@ -52,10 +81,15 @@ function Setup({ match, send, onDone }: { match: Match; send: (c: Command) => vo
       <div className="bar">
         <span className="bar-title">Quick match</span>
         <button onClick={() => go("/")}>Home</button>
-        <button onClick={onDone}>Scoring</button>
+        <button onClick={onDone}>Control panel</button>
       </div>
 
       <div className="form">
+        <datalist id="recent-players">
+          {recent.map((p) => (
+            <option key={p.name} value={p.name} />
+          ))}
+        </datalist>
         <div className="pair">
           <label>
             Event
@@ -93,9 +127,10 @@ function Setup({ match, send, onDone }: { match: Match; send: (c: Command) => vo
               <div key={i} className="pair wide-first">
                 <input
                   aria-label="Player name"
+                  list="recent-players"
                   value={player.name}
                   placeholder="Name"
-                  onChange={(e) => setPlayer(side, i, { name: e.target.value })}
+                  onChange={(e) => setName(side, i, e.target.value)}
                 />
                 <CountrySelect value={player.country} onChange={(country) => setPlayer(side, i, { country })} />
               </div>
@@ -159,40 +194,50 @@ function Setup({ match, send, onDone }: { match: Match; send: (c: Command) => vo
         )}
 
         <div className="section stack">
-          <h2>OBS browser source</h2>
-          <CopyField value={`http://localhost:${info?.port ?? location.port}/display?court=1`} />
+          <h2>Broadcast</h2>
+          <div className="control-grid">
+            <span className="control-label">Court</span>
+            <div className="row">
+              <select aria-label="Court" value={court} onChange={(e) => setCourt(Number(e.target.value))}>
+                {courts.map((c) => (
+                  <option key={c} value={c}>
+                    Court {c}
+                  </option>
+                ))}
+              </select>
+              <span className="muted">The match shows on this court's graphics.</span>
+            </div>
+            <span className="control-label">Video feed</span>
+            <VideoStatus key={court} court={court} settingsHref="#/settings" />
+            <span className="control-label">OBS source</span>
+            <CopyField value={`http://localhost:${info?.port ?? location.port}/graphics?court=${court}`} />
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-export function Quick() {
+export function Quick({ next }: { next: boolean }) {
   const [match, setMatch] = useState<Match | null>(null);
-  const [setup, setSetup] = useState(false);
-  const { connected, send } = useSocket<DocMessage, AppMessage>(`doc=${QUICK}`, (message) => {
-    if (message.type === "quick") setMatch(message.match);
+  const [court, setCourt] = useState(1);
+  const { send } = useSocket<DocMessage, AppMessage>(`doc=${QUICK}`, (message) => {
+    if (message.type !== "quick") return;
+    setMatch(message.match);
+    setCourt(message.court);
   });
-  const command = (c: Command) => send({ type: "quick", command: c });
 
   if (!match) return <p className="waiting">Connecting…</p>;
-  if (setup) return <Setup match={match} send={command} onDone={() => setSetup(false)} />;
   return (
-    <Scoring
+    <Setup
+      key={next ? "next" : "setup"}
       match={match}
-      send={command}
-      connected={connected}
-      bar={
-        <>
-          <button onClick={() => setSetup(true)}>Match setup</button>
-          <button onClick={() => go("/")}>Home</button>
-        </>
-      }
-      whenOver={
-        <button className="go" onClick={() => setSetup(true)}>
-          Next match
-        </button>
-      }
+      fresh={next}
+      court={court}
+      setCourt={(next) => send({ type: "quickCourt", court: next })}
+      send={(command) => send({ type: "quick", command })}
+      // Scoring happens on the court's control panel.
+      onDone={() => go(`/control/${court}`)}
     />
   );
 }
