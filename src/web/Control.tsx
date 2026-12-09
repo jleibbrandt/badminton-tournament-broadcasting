@@ -20,6 +20,7 @@ import { useBreakClock } from "./clock";
 import { go } from "./common";
 import { Scoring } from "./Scoring";
 import { useSocket } from "./socket";
+import { CourtSound } from "./VideoFeed";
 
 const BUG_LABELS: [BugMode, string][] = [
   ["score", "Scores"],
@@ -249,6 +250,9 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
     </div>
   );
 
+  // The feed's sound, for the booth: is it arriving, and from which input.
+  const sound = umpire ? null : <CourtSound court={court} />;
+
   const mainButton = step && (
     <button className="go next-step" onClick={step.run}>
       {step.label}
@@ -274,6 +278,7 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
           {nav}
         </div>
         {strip}
+        {sound}
         <div className="court-idle">
           {match ? (
             <>
@@ -337,6 +342,7 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
           <>
             {strip ?? (error ? <div className="air-strip import-error">{error}</div> : null)}
             {matchStrip}
+            {sound}
           </>
         }
         bar={nav}

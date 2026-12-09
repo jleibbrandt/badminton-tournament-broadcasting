@@ -1351,3 +1351,26 @@ img.flag {
   border-right: 1px dashed #888;
   background: rgba(0, 0, 0, 0.06);
 }
+
+.feed-preview {
+  width: 100%;
+  max-width: 480px;
+  aspect-ratio: 16 / 9;
+  border: 1px solid #111;
+  background: #000;
+}
+
+.sound-strip {
+  background: #fff;
+}
+
+.sound-strip .meter {
+  flex-basis: 220px;
+}
+
+.sound-strip select {
+  margin-left: auto;
+  max-width: 320px;
+  padding: 5px 8px;
+  font-size: 0.875rem;
+}

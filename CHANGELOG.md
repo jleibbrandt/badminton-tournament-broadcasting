@@ -3,6 +3,23 @@
 What changed in each release. The newest is first. Downloads are on the
 [releases page](https://github.com/jleibbrandt/badminton-tournament-broadcasting/releases).
 
+## 1.3.0 (9 December 2026)
+
+### Added
+
+- **Preview picture and sound** in a video feed's settings, to look and
+  listen in on what the feed sends out.
+- **Sound row on the control panel** while a court's feed is on: the level
+  meter during the match, and a list to swap the sound input.
+
+### Fixed
+
+- The test card always played its test tone, whatever sound was chosen, so
+  the level meter moved in a loop even with "No sound". It now follows the
+  sound setting: its tone, a microphone, or nothing.
+- The feed settings now say when the running feed is still using the saved
+  settings rather than the ones on screen.
+
 ## 1.2.1 (9 December 2026)
 
 ### Changed

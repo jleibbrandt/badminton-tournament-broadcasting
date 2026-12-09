@@ -103,6 +103,16 @@ describe("FFmpeg arguments", () => {
     expect(args).not.toContain("-c:a");
   });
 
+  test("the test card follows the sound setting too", () => {
+    const silent = ffmpegArgs({ ...defaultMedia, camera: "test", audio: "none" }).join(" ");
+    expect(silent).not.toContain("sine=");
+    expect(silent).toContain("-an");
+    const mic = ffmpegArgs({ ...defaultMedia, camera: "test", audio: "device", audioDevice: "USB Mic" }, "win32").join(" ");
+    expect(mic).not.toContain("sine=");
+    expect(mic).not.toContain("use_wallclock_as_timestamps");
+    expect(mic).toContain("-f dshow -i audio=USB Mic -map 0:v:0 -map 1:a:0");
+  });
+
   test("sound is measured after the gain, and silence has neither", () => {
     const loud = ffmpegArgs({ ...defaultMedia, camera, audioGainDb: 12 });
     expect(loud[loud.indexOf("-af") + 1]).toMatch(/^volume=12dB,astats=.*,ametadata=mode=print$/);
