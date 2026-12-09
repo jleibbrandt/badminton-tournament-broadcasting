@@ -38,12 +38,13 @@ Changes in each release are in the [changelog](CHANGELOG.md).
    to give the shortcut the scoreboard icon, download `icon.ico` from the same
    release, open the shortcut's Properties, choose Change Icon, and pick it.
 3. Double-click it. The app opens in its own window (it uses Edge or Chrome,
-   already on the PC, without tabs or an address bar). Closing that window
-   leaves the scoreboard running in the background, so OBS and the displays
-   keep working; double-clicking the icon again brings the window back. To
-   stop it, press **Quit** on the home screen. On Windows nothing else opens;
-   on macOS a Terminal window opens alongside, and closing it also stops the
-   scoreboard.
+   already on the PC, without tabs or an address bar). Keep that window open
+   while you broadcast: closing it stops the scoreboard, and with it the
+   graphics in OBS and the displays, the same as **Quit** on the home screen.
+   (A second app window, such as a scoresheet opened for printing, keeps it
+   running until that is closed too.) On macOS a Terminal window opens
+   alongside; closing it also stops the scoreboard. To keep the scoreboard
+   running with no window open, start it with `--keep-running`.
 4. Windows may ask to allow the program through the firewall the first time.
    Allow it on private networks if a TV or tablet needs to connect.
 

@@ -3,6 +3,14 @@
 What changed in each release. The newest is first. Downloads are on the
 [releases page](https://github.com/jleibbrandt/badminton-tournament-broadcasting/releases).
 
+## 1.2.1 (9 December 2026)
+
+### Changed
+
+- **Closing the app window now stops the app**, the same as Quit. Before, it
+  kept running in the background. Starting it with `--keep-running` keeps the
+  old behaviour.
+
 ## 1.2.0 (9 December 2026)
 
 ### Added

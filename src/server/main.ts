@@ -63,11 +63,20 @@ const APP = "badminton-scoreboard";
 const production = process.env.NODE_ENV === "production";
 const localUrl = `http://localhost:${PORT}`;
 const shouldOpen = !process.argv.includes("--no-open");
+// Started from its icon, the app is its window: closing the window stops it,
+// the same as Quit. --keep-running leaves it going with no window open.
+const quitWithWindow =
+  (shouldOpen || process.argv.includes("--quit-with-window")) && !process.argv.includes("--keep-running");
+/** How long the app waits for its window to come back (a reload, say) before stopping. */
+const WINDOW_GRACE_MS = 5000;
+const LOOPBACK = ["127.0.0.1", "::1", "::ffff:127.0.0.1"];
 
 type Subscription =
   | { kind: "doc"; id: string }
   | { kind: "court"; court: number }
-  | { kind: "video"; court: number };
+  | { kind: "video"; court: number }
+  /** An app window open on this PC; it carries no messages, only its presence. */
+  | { kind: "window" };
 type Socket = ServerWebSocket<Subscription>;
 
 // ------------------------------------------------------------------ state
@@ -623,7 +632,7 @@ function start() {
       "/api/quit": {
         POST: (req: Request) => {
           const from = server.requestIP(req)?.address ?? "";
-          if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(from)) {
+          if (!LOOPBACK.includes(from)) {
             return Response.json({ error: "The app can only be stopped from the PC it runs on." }, { status: 403 });
           }
           setTimeout(() => process.exit(0), 200);
@@ -712,6 +721,10 @@ function start() {
     fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname !== "/ws") return new Response("Not found", { status: 404 });
+      if (url.searchParams.has("window")) {
+        if (!LOOPBACK.includes(srv.requestIP(req)?.address ?? "")) return new Response("Not this PC", { status: 403 });
+        return srv.upgrade(req, { data: { kind: "window" } }) ? undefined : new Response("Expected a WebSocket", { status: 400 });
+      }
       const doc = url.searchParams.get("doc");
       const court = courtParam(url.searchParams.get("court") ?? "");
       const video = courtParam(url.searchParams.get("video") ?? "");
@@ -730,6 +743,11 @@ function start() {
       publishToSelf: true,
       open(ws) {
         const sub = ws.data;
+        if (sub.kind === "window") {
+          windows++;
+          clearTimeout(windowGone);
+          return;
+        }
         if (sub.kind === "video") {
           const stream = videoStream(sub.court);
           ws.subscribe(`video:${sub.court}`);
@@ -755,8 +773,16 @@ function start() {
         }
         setActive(sub.id);
       },
+      close(ws) {
+        if (ws.data.kind !== "window") return;
+        windows--;
+        if (windows > 0 || !quitWithWindow) return;
+        // The last window has closed. Unless one comes back shortly, stop.
+        clearTimeout(windowGone);
+        windowGone = setTimeout(() => windows === 0 && process.exit(0), WINDOW_GRACE_MS);
+      },
       message(ws, raw) {
-        if (ws.data.kind === "video") return;
+        if (ws.data.kind === "video" || ws.data.kind === "window") return;
         let message: unknown;
         try {
           message = JSON.parse(String(raw));
@@ -774,6 +800,10 @@ function start() {
     },
   });
 }
+
+/** App windows open on this PC, and the timer that stops the app once there are none. */
+let windows = 0;
+let windowGone: ReturnType<typeof setTimeout> | undefined;
 
 let server: ReturnType<typeof start>;
 try {
@@ -799,7 +829,11 @@ for (const signal of ["exit", "SIGINT", "SIGTERM"] as const) {
   });
 }
 
-console.log("Badminton Scoreboard is running. Use Quit on its home screen to stop it.\n");
+console.log(
+  quitWithWindow
+    ? "Badminton Scoreboard is running. Closing its window stops it.\n"
+    : "Badminton Scoreboard is running. Use Quit on its home screen to stop it.\n",
+);
 console.log(`  App             ${localUrl}`);
 console.log(`  Court display   ${localUrl}/display?court=1`);
 for (const address of lanAddresses()) {

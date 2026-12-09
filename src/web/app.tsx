@@ -36,7 +36,7 @@ function Home() {
 
   const [stopped, setStopped] = useState(false);
   const quit = async () => {
-    if (!confirm("Stop Badminton Scoreboard? The displays and OBS sources stop updating until it is started again.")) return;
+    if (!confirm("Stop Badminton Scoreboard? The displays and OBS graphics stop until it is started again.")) return;
     const response = await fetch("/api/quit", { method: "POST" }).catch(() => null);
     if (!response?.ok) return alert("The app can only be stopped from the PC it runs on.");
     setStopped(true);
@@ -60,7 +60,7 @@ function Home() {
         <span className="bar-title">Badminton Scoreboard</span>
         <button onClick={() => go("/quick")}>Quick match</button>
         <button onClick={() => go("/settings")}>Settings</button>
-        <button onClick={quit} title="Stops the app. Closing this window alone leaves it running for OBS.">
+        <button onClick={quit} title="Stops the app, the same as closing this window.">
           Quit
         </button>
       </div>
@@ -143,6 +143,28 @@ function App() {
       .then(setSettings)
       .catch(() => {});
   };
+
+  // Tells the app this window is open, so that closing it stops the app. Only
+  // on the PC it runs on; an umpire's tablet or another computer does not count.
+  const onThisPc = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) && location.pathname !== "/umpire";
+  useEffect(() => {
+    if (!onThisPc) return;
+    let closed = false;
+    let ws: WebSocket | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      ws = new WebSocket(`ws://${location.host}/ws?window=1`);
+      ws.onclose = () => {
+        if (!closed) retry = setTimeout(connect, 500);
+      };
+    };
+    connect();
+    return () => {
+      closed = true;
+      clearTimeout(retry);
+      ws?.close();
+    };
+  }, [onThisPc]);
 
   useEffect(() => {
     const onChange = () => setHash(location.hash);
