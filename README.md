@@ -274,14 +274,16 @@ court:
 - the camera's address (RTSP is read over TCP), or use the test card;
 - whether to pass the camera's H.264 picture through untouched or re-encode it;
 - the sound for that court: the camera's own, or any microphone the PC can
-  see, with a delay to line it up with the picture;
-- a gain in decibels, to make a quiet microphone louder (6 dB is twice as
-  loud) or a loud one quieter.
+  see, with a delay to line it up with the picture.
 
-While a feed with sound is live, a level meter shows under its settings. The
-bar is the sound going out, after the gain. It says when no sound is arriving,
-when it is too quiet, and when it is clipping; aim for peaks inside the marked
-band. Changing the gain restarts the feed for a moment.
+While a feed with sound is live, a level meter and a **Gain** slider show
+under its settings. The bar is the sound going out, after the gain; aim for
+speech to reach the marked band. The gain makes a quiet microphone louder
+(6 dB is twice as loud) or a loud one quieter, and takes effect as the slider
+moves: there is nothing to save and the feed keeps running. The meter is made
+to be glanced at: the bar falls slowly, and the words beside it change only
+when something has lasted, so it says "Clipping" for five seconds after the
+sound hits the top and "Silent" only after twenty seconds with nothing heard.
 
 **Preview picture and sound**, under the meter, plays the feed as it goes out
 so you can look and listen in; use headphones if the microphone is close by.
@@ -289,8 +291,8 @@ With the test card, "the camera's own sound" is a test tone that beeps once a
 second; choose a microphone or "No sound" to hear or silence the real thing.
 
 On a court's control panel, a **Sound** row appears while its feed is on. It
-shows the same level meter during the match, and a list to swap the sound
-input (another microphone, the camera, or none). Swapping restarts the feed
+shows the same level meter and gain slider during the match, and a list to
+swap the sound input (another microphone, the camera, or none). Swapping restarts the feed
 for a moment.
 
 A feed that is on starts again with the app. Each court's feed can be switched

@@ -3,6 +3,18 @@
 What changed in each release. The newest is first. Downloads are on the
 [releases page](https://github.com/jleibbrandt/badminton-tournament-broadcasting/releases).
 
+## 1.3.1 (9 December 2026)
+
+### Changed
+
+- **Gain** is now a slider that takes effect as it is moved, with nothing to
+  save and without restarting the feed. It is also on the control panel's
+  Sound row.
+- **Quit** no longer asks "are you sure", the same as closing the window.
+- **Level meter** is calmer: the bar falls slowly, and it only says "Silent"
+  after twenty seconds with nothing heard, so quiet spells between rallies no
+  longer set it flashing.
+
 ## 1.3.0 (9 December 2026)
 
 ### Added

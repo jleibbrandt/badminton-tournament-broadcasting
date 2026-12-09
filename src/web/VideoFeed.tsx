@@ -110,19 +110,30 @@ export function VideoStatus({ court, settingsHref }: { court: number; settingsHr
 
 /** The meter's scale runs from this many decibels below full scale up to full scale. */
 const METER_FLOOR = -60;
+/** How often the meter is read, and how far its bar falls each time when the sound drops. */
+const METER_MS = 300;
+const METER_FALL = 3;
 
-/** A live level meter for a running feed's sound, measured after the gain. */
-function LevelMeter({ court }: { court: number }) {
+/** A level meter for a running feed's sound, as it goes out (after the gain).
+ *  It is meant to be glanced at, not watched: the bar rises at once and falls
+ *  slowly, and the words beside it only change when something has been true
+ *  for a while, so a quiet spell between rallies does not set it flashing. */
+function LevelMeter({ court, compact }: { court: number; compact?: boolean }) {
   const [level, setLevel] = useState<AudioLevel>(null);
+  const [bar, setBar] = useState(METER_FLOOR);
   useEffect(() => {
     let stopped = false;
     const read = () =>
       fetch(`/api/media-level/${court}`)
         .then((r) => r.json())
-        .then((next: AudioLevel) => !stopped && setLevel(next))
+        .then((next: AudioLevel) => {
+          if (stopped) return;
+          setLevel(next);
+          setBar((shown) => Math.max(next?.peak ?? METER_FLOOR, shown - METER_FALL, METER_FLOOR));
+        })
         .catch(() => {});
     read();
-    const timer = setInterval(read, 150);
+    const timer = setInterval(read, METER_MS);
     return () => {
       stopped = true;
       clearInterval(timer);
@@ -130,31 +141,45 @@ function LevelMeter({ court }: { court: number }) {
   }, [court]);
 
   const width = (db: number) => `${Math.max(0, Math.min(100, ((db - METER_FLOOR) / -METER_FLOOR) * 100))}%`;
-  const silent = !level || level.peak <= METER_FLOOR;
-  const verdict = !level
-    ? "No sound is arriving"
-    : level.clipped
-      ? "Clipping: too loud, lower the gain"
-      : silent
-        ? "Silent"
-        : level.peak < -30
-          ? "Very quiet: raise the gain"
-          : level.peak > -6
-            ? "Loud: close to clipping"
-            : "Good";
+  let verdict = "Good";
+  let bad = false;
+  if (!level) [verdict, bad] = ["No sound is arriving", true];
+  else if (level.clipped) [verdict, bad] = [compact ? "Clipping" : "Clipping: too loud, lower the gain", true];
+  else if (level.heard <= -55) [verdict, bad] = [compact ? "Silent" : "Nothing heard for 20 seconds", true];
+  else if (level.heard < -30) verdict = compact ? "Quiet" : "Quiet: raise the gain";
   return (
     <div className="meter-row">
       <div className={level?.clipped ? "meter clipped" : "meter"} role="img" aria-label={`Sound level: ${verdict}`}>
-        <div className="meter-rms" style={{ width: width(level?.rms ?? METER_FLOOR) }} />
-        <div className="meter-peak" style={{ left: width(level?.peak ?? METER_FLOOR) }} />
+        <div className="meter-bar" style={{ width: width(bar) }} />
         {/* The band to aim for with speech: peaks between -18 and -6. */}
         <div className="meter-target" style={{ left: width(-18), width: `${(12 / -METER_FLOOR) * 100}%` }} />
       </div>
-      <span className={level?.clipped || !level ? "import-error" : "muted"}>
-        {verdict}
-        {level && !silent && ` (peak ${level.peak.toFixed(0)} dB)`}
-      </span>
+      <span className={bad ? "import-error meter-text" : "muted meter-text"}>{verdict}</span>
     </div>
+  );
+}
+
+/** The gain as a slider. It takes effect as it is moved: nothing to save, and the feed keeps running. */
+function GainControl({ court, state, setState }: { court: number; state: MediaState; setState: (next: MediaState) => void }) {
+  const [value, setValue] = useState(state.config.audioGainDb);
+  useEffect(() => setValue(state.config.audioGainDb), [state.config.audioGainDb]);
+  const change = (db: number) => {
+    setValue(db);
+    saveMedia(court, { ...state.config, audioGainDb: db })
+      .then(setState)
+      .catch(() => {});
+  };
+  return (
+    <label className="gain">
+      <span>Gain</span>
+      <input type="range" min={-20} max={40} step={1} value={value} onChange={(e) => change(Number(e.target.value))} />
+      <span className="gain-value">{value > 0 ? `+${value}` : value} dB</span>
+      {value !== 0 && (
+        <button type="button" className="small plain" onClick={() => change(0)}>
+          Reset
+        </button>
+      )}
+    </label>
   );
 }
 
@@ -214,10 +239,11 @@ export function CourtSound({ court }: { court: number }) {
       {config.audio === "none" ? (
         <span className="muted">No sound on this feed</span>
       ) : state.status.state === "live" ? (
-        <LevelMeter court={court} />
+        <LevelMeter court={court} compact />
       ) : (
         <StatusText status={state.status} />
       )}
+      {config.audio !== "none" && <GainControl court={court} state={state} setState={setState} />}
       <select
         aria-label="Sound input"
         title="Changing the input restarts the feed for a moment"
@@ -260,7 +286,7 @@ export function VideoFeed({ court }: { court: number }) {
   const save = async (config: MediaConfig) => {
     setSaving(true);
     try {
-      const next = await saveMedia(court, config);
+      const next = await saveMedia(court, { ...config, audioGainDb: state?.config.audioGainDb ?? config.audioGainDb });
       setState(next);
       setDraft(next.config);
     } catch {
@@ -271,8 +297,9 @@ export function VideoFeed({ court }: { court: number }) {
 
   const set = (patch: Partial<MediaConfig>) => draft && setDraft({ ...draft, ...patch });
   // Whether the feed is on is changed by the buttons, not by editing the form.
-  const changed =
-    !!draft && !!state && JSON.stringify({ ...draft, enabled: false }) !== JSON.stringify({ ...state.config, enabled: false });
+  // Nor is the gain: its slider takes effect by itself.
+  const plain = (config: MediaConfig) => JSON.stringify({ ...config, enabled: false, audioGainDb: 0 });
+  const changed = !!draft && !!state && plain(draft) !== plain(state.config);
 
   return (
     <section className="video-feed">
@@ -345,19 +372,6 @@ export function VideoFeed({ court }: { court: number }) {
                 <option value="none">No sound</option>
               </select>
             </label>
-            {draft.audio !== "none" && (
-              <label className="narrow">
-                Gain (dB)
-                <input
-                  type="number"
-                  min={-30}
-                  max={40}
-                  step={1}
-                  value={draft.audioGainDb}
-                  onChange={(e) => set({ audioGainDb: Number(e.target.value) })}
-                />
-              </label>
-            )}
             {draft.audio === "device" && (
               <label className="narrow">
                 Delay (ms)
@@ -387,10 +401,11 @@ export function VideoFeed({ court }: { court: number }) {
           {state.status.state === "live" && state.config.audio !== "none" && (
             <>
               <LevelMeter court={court} />
+              <GainControl court={court} state={state} setState={setState} />
               <p className="hint">
-                The bar is the sound going out, after the gain. Speak or clap: the line should reach the marked band.
-                If it says clipping, lower the gain; 6 dB is twice as loud. With the test card and "the camera's own
-                sound", it is a test tone that beeps once a second.
+                The bar is the sound going out, after the gain. Move the gain until speech reaches the marked band;
+                it takes effect as you move it, with nothing to save. 6 dB is twice as loud. If it says clipping,
+                lower it.
               </p>
             </>
           )}

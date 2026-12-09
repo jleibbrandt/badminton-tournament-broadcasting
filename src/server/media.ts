@@ -13,6 +13,8 @@ import { codecsOf, defaultMedia, ffmpegArgs, Fragmenter } from "./mediaformat";
 const RESTART_MS = 3000;
 /** A peak this close to full scale counts as clipping. */
 const CLIP_DB = -0.5;
+/** How far back the meter looks before calling a feed silent. */
+const HEARD_MS = 20000;
 
 export function ffmpegPath(): string | null {
   return process.env.FFMPEG_PATH || Bun.which("ffmpeg");
@@ -46,46 +48,47 @@ export class Stream {
   private since = 0;
   /** Recent peak readings of the sound, newest last. */
   private peaks: { at: number; db: number }[] = [];
-  private rms = -Infinity;
 
-  /** How loud the sound is now: the highest peak of the last third of a
-   *  second, and whether it has hit the top in the last three seconds. */
+  /** How loud the sound going out is: what FFmpeg measured plus the gain. */
   get level(): AudioLevel {
     const now = Date.now();
-    const recent = this.peaks.filter((p) => now - p.at < 350);
-    if (this.status.state !== "live" || !recent.length) return null;
-    const floor = (db: number) => (Number.isFinite(db) ? Math.max(-90, Math.round(db * 10) / 10) : -90);
-    return {
-      peak: floor(Math.max(...recent.map((p) => p.db))),
-      rms: floor(this.rms),
-      clipped: this.peaks.some((p) => now - p.at < 3000 && p.db >= CLIP_DB),
+    if (this.status.state !== "live" || this.config.audio === "none") return null;
+    if (!this.peaks.some((p) => now - p.at < 2000)) return null;
+    const gain = this.config.audioGainDb;
+    const loudest = (ms: number) => {
+      const db = Math.max(-Infinity, ...this.peaks.filter((p) => now - p.at < ms).map((p) => p.db)) + gain;
+      return Number.isFinite(db) ? Math.max(-90, Math.round(db * 10) / 10) : -90;
     };
+    return { peak: loudest(350), heard: loudest(HEARD_MS), clipped: loudest(5000) >= CLIP_DB };
   }
 
   private readLevel(line: string): boolean {
     const reading = line.match(/lavfi\.astats\.Overall\.(Peak|RMS)_level=(\S+)/);
     if (!reading) return /Parsed_ametadata/.test(line);
     const db = reading[2] === "-inf" ? -Infinity : Number(reading[2]);
-    if (reading[1] === "RMS") this.rms = db;
-    else {
+    if (reading[1] === "Peak") {
       const now = Date.now();
       this.peaks.push({ at: now, db });
-      while (this.peaks.length && now - this.peaks[0]!.at > 3000) this.peaks.shift();
+      while (this.peaks.length && now - this.peaks[0]!.at > HEARD_MS) this.peaks.shift();
     }
     return true;
   }
 
   constructor(
     readonly court: number,
-    private events: { init: () => void; fragment: (data: Uint8Array) => void; status: () => void },
+    private events: { init: () => void; fragment: (data: Uint8Array) => void; status: () => void; gain: () => void },
   ) {
     this.config = loadMedia(court);
     if (this.config.enabled) this.start();
   }
 
   apply(config: MediaConfig): void {
+    const withoutGain = (c: MediaConfig) => JSON.stringify({ ...c, audioGainDb: 0 });
+    const onlyGain = withoutGain(config) === withoutGain(this.config);
     this.config = config;
     setSetting(`media:${this.court}`, config);
+    // The gain is applied by whatever plays the feed: tell it, and leave FFmpeg running.
+    if (onlyGain) return this.events.gain();
     this.stop();
     if (config.enabled) this.start();
     else this.setStatus("off", "");

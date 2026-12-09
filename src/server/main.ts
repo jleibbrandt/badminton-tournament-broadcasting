@@ -483,7 +483,7 @@ const encode = (message: DocMessage): string => JSON.stringify(message);
 
 const streams = new Map<number, Stream>();
 const videoHello = (stream: Stream): string =>
-  JSON.stringify({ type: "video", codecs: stream.codecs } satisfies VideoMessage);
+  JSON.stringify({ type: "video", codecs: stream.codecs, gainDb: stream.config.audioGainDb } satisfies VideoMessage);
 
 /** The experimental video feed for a court, created on first use. */
 function videoStream(court: number): Stream {
@@ -497,6 +497,8 @@ function videoStream(court: number): Stream {
       },
       fragment: (data) => void server.publish(`video:${court}`, data),
       status: () => {},
+      gain: () =>
+        void server.publish(`video:${court}`, JSON.stringify({ type: "gain", gainDb: created.config.audioGainDb } satisfies VideoMessage)),
     });
     stream = created;
     streams.set(court, stream);

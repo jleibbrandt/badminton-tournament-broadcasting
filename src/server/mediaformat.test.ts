@@ -113,11 +113,10 @@ describe("FFmpeg arguments", () => {
     expect(mic).toContain("-f dshow -i audio=USB Mic -map 0:v:0 -map 1:a:0");
   });
 
-  test("sound is measured after the gain, and silence has neither", () => {
+  test("sound is measured, and the gain is left to the player", () => {
     const loud = ffmpegArgs({ ...defaultMedia, camera, audioGainDb: 12 });
-    expect(loud[loud.indexOf("-af") + 1]).toMatch(/^volume=12dB,astats=.*,ametadata=mode=print$/);
-    const plain = ffmpegArgs({ ...defaultMedia, camera });
-    expect(plain[plain.indexOf("-af") + 1]).toMatch(/^astats=/);
+    expect(loud[loud.indexOf("-af") + 1]).toMatch(/^astats=.*,ametadata=mode=print$/);
+    expect(loud).toEqual(ffmpegArgs({ ...defaultMedia, camera }));
     expect(ffmpegArgs({ ...defaultMedia, camera, audio: "none", audioGainDb: 12 })).not.toContain("-af");
     expect(cleanMedia({ audioGainDb: 500 }).audioGainDb).toBe(40);
   });
