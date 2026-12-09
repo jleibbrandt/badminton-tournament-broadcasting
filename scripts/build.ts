@@ -15,8 +15,16 @@ const flags = [
   // it the pages compile against the development runtime and fail to render.
   "--production",
   ...(target ? [`--target=${target}`] : []),
-  // Bun can only embed the icon when the build itself runs on Windows.
-  ...(windows && process.platform === "win32" ? [`--windows-icon=${join(root, "assets/icon.ico")}`] : []),
+  // Bun can only embed the icon and the program's details when the build itself runs on Windows.
+  ...(windows && process.platform === "win32"
+    ? [
+        `--windows-icon=${join(root, "assets/icon.ico")}`,
+        "--windows-hide-console",
+        "--windows-title=Badminton Scoreboard",
+        "--windows-description=Badminton Scoreboard",
+        "--windows-publisher=Jonathan Leibbrandt",
+      ]
+    : []),
 ];
 
 await $`bun ${join(root, "scripts/gen-flags.ts")}`;

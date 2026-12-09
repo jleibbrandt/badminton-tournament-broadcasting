@@ -1302,3 +1302,52 @@ img.flag {
     font-size: 10px;
   }
 }
+
+/* Sound level meter in a feed's settings */
+
+.meter-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.meter {
+  position: relative;
+  flex: 0 0 320px;
+  height: 16px;
+  overflow: hidden;
+  border: 1px solid #111;
+  border-radius: 3px;
+  background: #fff;
+}
+
+.meter.clipped {
+  border-color: #c8102e;
+  box-shadow: 0 0 0 2px #c8102e;
+}
+
+.meter-rms {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #111;
+  transition: width 0.12s linear;
+}
+
+.meter-peak {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  margin-left: -3px;
+  background: #c8102e;
+  transition: left 0.12s linear;
+}
+
+.meter-target {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed #888;
+  border-right: 1px dashed #888;
+  background: rgba(0, 0, 0, 0.06);
+}

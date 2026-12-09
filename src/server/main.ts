@@ -16,6 +16,8 @@ import {
   type CourtMessage,
   type DocMessage,
   type Info,
+  type QuickExtra,
+  type QuickSheet,
   type MediaConfig,
   type VideoMessage,
 } from "../shared/protocol";
@@ -124,6 +126,20 @@ let quickGraphics: QuickGraphics = { bug: "score", panel: null, ...(getSetting<P
 
 let quickLastActionAt: number | null = null;
 
+const blankExtra = (): QuickExtra => ({
+  officials: { umpire: "", serviceJudge: "", lineJudges: "", shuttles: 0 },
+  retired: null,
+  startedAt: null,
+  finishedAt: null,
+});
+/** The quick match's scoresheet details; they start afresh with each new match. */
+let quickExtra: QuickExtra = { ...blankExtra(), ...(getSetting<Partial<QuickExtra>>("quickExtra") ?? {}) };
+
+function setQuickExtra(next: QuickExtra): void {
+  quickExtra = next;
+  setSetting("quickExtra", quickExtra);
+}
+
 /** How long after a result is confirmed it can still be taken back from the court's own screens. */
 const UNDO_MS = 30000;
 
@@ -140,6 +156,7 @@ function courtPayload(court: number): string {
     lastActionAt: null,
     officials: null,
     ended: null,
+    onShow: false,
     bug: "score",
     panel: null,
     ...common,
@@ -149,16 +166,24 @@ function courtPayload(court: number): string {
       const view = deriveView(quick);
       let panel: PanelView | null = null;
       if (quickGraphics.panel === "versus") panel = { kind: "versus", match: quick };
-      else if (quickGraphics.panel === "result" && view.winner !== null) {
-        panel = { kind: "result", match: quick, winner: view.winner, walkover: false, retired: false };
+      else if (quickGraphics.panel === "result" && (view.winner ?? quickExtra.retired) !== null) {
+        const retired = quickExtra.retired !== null;
+        panel = { kind: "result", match: quick, winner: (quickExtra.retired ?? view.winner)!, walkover: false, retired };
       }
+      const ended = quickExtra.retired !== null;
+      const over = ended || view.phase === "matchOver";
       message = {
         ...message,
         match: quick,
-        live: true,
+        // A retirement ends the match; otherwise the quick match is always being scored.
+        live: !ended,
         source: QUICK,
-        stage: "playing",
-        lastActionAt: quickLastActionAt,
+        stage: ended ? "idle" : "playing",
+        finishedAt: ended ? quickExtra.finishedAt : null,
+        officials: quickExtra.officials,
+        ended: ended ? "retired" : null,
+        onShow: !over || justEnded(quickExtra.finishedAt),
+        lastActionAt: ended ? null : quickLastActionAt,
         bug: quickGraphics.bug,
         panel,
       };
@@ -185,6 +210,7 @@ function courtPayload(court: number): string {
         lastActionAt: (live && onCourt!.lastActionAt) || null,
         officials: onCourt ? officialsOf(onCourt) : null,
         ended: !onCourt || live ? null : onCourt.retired ? "retired" : onCourt.walkover ? "walkover" : null,
+        onShow: live || (!!onCourt && justEnded(onCourt.finishedAt)),
         // In warm-up there is no score to show yet, only who is playing.
         bug: live && onCourt!.warmup && graphics.bug === "score" ? "names" : graphics.bug,
         panel: resolvePanel(doc, graphics.panel),
@@ -197,6 +223,12 @@ function courtPayload(court: number): string {
 // ---- Graphics that put themselves on air as a match moves along ----
 
 const autoTimers = new Map<number, ReturnType<typeof setTimeout>>();
+/** How long the final score stays up before the result card replaces it. */
+const RESULT_DELAY_MS = 5000;
+/** Whether a match that ended at `finishedAt` is still on screen. After that
+ *  a court shows nothing of it but the result card, and then nothing at all. */
+const justEnded = (finishedAt: number | null | undefined): boolean =>
+  !!finishedAt && Date.now() < finishedAt + RESULT_DELAY_MS;
 
 function cancelAuto(court: number): void {
   clearTimeout(autoTimers.get(court));
@@ -205,6 +237,8 @@ function cancelAuto(court: number): void {
 
 /** Called after a tournament command has been applied, with the match it was about. */
 function autoGraphics(id: string, command: TCommand): void {
+  // The score leaves the screen after the delay whether or not a card follows.
+  if (command.t === "finish" || command.t === "retire") setTimeout(refreshCourts, RESULT_DELAY_MS + 50);
   if (!appSettings.autoGraphics) return;
   if (!["start", "play", "finish", "retire", "unfinish"].includes(command.t) || !("matchId" in command)) return;
   const doc = tournament(id);
@@ -221,24 +255,75 @@ function autoGraphics(id: string, command: TCommand): void {
     air({ kind: "versus", matchId: m.id });
   } else if (command.t === "play" && showing("versus")) {
     air(null);
-  } else if (command.t === "unfinish" && (showing("result") || panel?.kind === "next")) {
-    // Back to scoring: neither the result nor what comes next belongs on air now.
+  } else if (command.t === "unfinish" && showing("result")) {
+    // Back to scoring: the result does not belong on air now.
     air(null);
   } else if (command.t === "finish" || command.t === "retire") {
-    air({ kind: "result", matchId: m.id });
+    // The final score stays a moment, then the result card takes over for a
+    // while, then the court's output is clear until the next match.
+    const stillThis = (kind: "none" | "result") => {
+      const now = tournament(id);
+      const current = now && courtGraphics(now, court).panel;
+      const match = now?.matches.find((x) => x.id === m.id);
+      if (!now || match?.status !== "done") return false;
+      // Someone may have changed the graphic meanwhile; leave theirs alone.
+      return kind === "none" ? !current : current?.kind === "result" && current.matchId === m.id;
+    };
     autoTimers.set(
       court,
       setTimeout(() => {
         autoTimers.delete(court);
-        const now = tournament(id);
-        const current = now && courtGraphics(now, court).panel;
-        // Someone may have changed the graphic meanwhile; leave theirs alone.
-        if (!now || current?.kind !== "result" || current.matchId !== m.id) return;
-        const next = nextForCourt(now, court);
-        applyToTournament(id, { t: "graphics", court, panel: next && !next.suggested ? { kind: "next", matchId: next.match.id } : null }, false);
-      }, appSettings.resultSeconds * 1000),
+        if (!stillThis("none")) return;
+        air({ kind: "result", matchId: m.id });
+        autoTimers.set(
+          court,
+          setTimeout(() => {
+            autoTimers.delete(court);
+            if (stillThis("result")) air(null);
+          }, appSettings.resultSeconds * 1000),
+        );
+      }, RESULT_DELAY_MS),
     );
   }
+}
+
+/** The quick match's result card: the same sequence as a tournament match's. */
+let quickResultFor = "";
+function quickAutoResult(): void {
+  const over = quickExtra.retired !== null || deriveView(quick).phase === "matchOver";
+  const key = over ? `${quick.id}:${quickExtra.finishedAt}` : "";
+  if (key === quickResultFor) return;
+  quickResultFor = key;
+  cancelAuto(quickCourt);
+  const show = (panel: QuickGraphics["panel"]) => {
+    quickGraphics = { ...quickGraphics, panel };
+    setSetting("quickGraphics", quickGraphics);
+    refreshCourts();
+  };
+  if (!over) {
+    // Back to scoring, or a new match: its result card has no place on air.
+    if (quickGraphics.panel === "result") show(null);
+    return;
+  }
+  const court = quickCourt;
+  // The score leaves the screen after the delay whether or not a card follows.
+  setTimeout(refreshCourts, RESULT_DELAY_MS + 50);
+  if (!appSettings.autoGraphics) return;
+  autoTimers.set(
+    court,
+    setTimeout(() => {
+      autoTimers.delete(court);
+      if (quickResultFor !== key || quickGraphics.panel !== null) return;
+      show("result");
+      autoTimers.set(
+        court,
+        setTimeout(() => {
+          autoTimers.delete(court);
+          if (quickResultFor === key && quickGraphics.panel === "result") show(null);
+        }, appSettings.resultSeconds * 1000),
+      );
+    }, RESULT_DELAY_MS),
+  );
 }
 
 /** A command from a court's control panel or umpire tablet. Returns an error to show, if any. */
@@ -246,15 +331,31 @@ function onCourtCommand(court: number, command: CourtCommand): string | undefine
   if (active === QUICK) {
     if (court !== quickCourt) return "There is no match on this court.";
     if (command.type === "score") {
+      if (quickExtra.retired !== null) return "This match has ended.";
       const next = applyCommand(quick, command.command);
       if (next === quick) return;
       setQuick(next);
+    } else if (command.type === "officials") {
+      const text = (value: unknown, max: number) => String(value ?? "").trim().slice(0, max);
+      const officials = { ...quickExtra.officials };
+      if (command.umpire !== undefined) officials.umpire = text(command.umpire, 60);
+      if (command.serviceJudge !== undefined) officials.serviceJudge = text(command.serviceJudge, 60);
+      if (command.lineJudges !== undefined) officials.lineJudges = text(command.lineJudges, 160);
+      if (command.shuttles !== undefined) officials.shuttles = Math.max(0, Math.min(99, Math.trunc(Number(command.shuttles)) || 0));
+      setQuickExtra({ ...quickExtra, officials });
+    } else if (command.type === "retire") {
+      if (command.winner !== 0 && command.winner !== 1) return "Choose who retired.";
+      if (quickExtra.retired !== null || deriveView(quick).phase === "matchOver") return "This match is already over.";
+      setQuickExtra({ ...quickExtra, retired: command.winner, finishedAt: Date.now() });
+    } else if (command.type === "undoFinish") {
+      if (quickExtra.retired === null) return "There is no result to take back.";
+      setQuickExtra({ ...quickExtra, retired: null, finishedAt: null });
     } else if (command.type === "graphics") {
       const next = { ...quickGraphics };
       if (command.bug && BUG_MODES.includes(command.bug)) next.bug = command.bug;
       if (command.panel === null || command.panel === "versus") next.panel = command.panel;
       else if (command.panel === "result") {
-        if (deriveView(quick).phase !== "matchOver") return "The match has no result yet.";
+        if (deriveView(quick).phase !== "matchOver" && quickExtra.retired === null) return "The match has no result yet.";
         next.panel = "result";
       } else if (command.panel === "bracket" || command.panel === "next") return "A quick match has no draw or queue.";
       quickGraphics = next;
@@ -264,6 +365,7 @@ function onCourtCommand(court: number, command: CourtCommand): string | undefine
     }
     server.publish(`doc:${QUICK}`, encode({ type: "quick", match: quick, court: quickCourt }));
     refreshCourts();
+    if (command.type !== "graphics") quickAutoResult();
     return;
   }
 
@@ -317,9 +419,21 @@ function onCourtCommand(court: number, command: CourtCommand): string | undefine
 
 /** Replaces the quick match, noting when it changed and who has played. */
 function setQuick(next: Match): void {
-  if (next.id !== quick.id) rememberPlayers(next);
+  const now = Date.now();
+  if (next.id !== quick.id) {
+    rememberPlayers(next);
+    setQuickExtra(blankExtra());
+  } else {
+    // Play starts with the first action and ends when the last point is in.
+    const over = deriveView(next).phase === "matchOver";
+    const startedAt = next.actions.length === 0 ? null : (quickExtra.startedAt ?? now);
+    const finishedAt = over ? (quickExtra.finishedAt ?? now) : null;
+    if (startedAt !== quickExtra.startedAt || finishedAt !== quickExtra.finishedAt) {
+      setQuickExtra({ ...quickExtra, startedAt, finishedAt });
+    }
+  }
   quick = next;
-  quickLastActionAt = Date.now();
+  quickLastActionAt = now;
   setSetting("quick", quick);
 }
 
@@ -401,6 +515,7 @@ function onAppMessage(ws: Socket, id: string, message: AppMessage): void {
     setActive(QUICK);
     server.publish(`doc:${QUICK}`, encode({ type: "quick", match: quick, court: quickCourt }));
     refreshCourts();
+    quickAutoResult();
     return;
   }
 
@@ -564,7 +679,13 @@ function start() {
         },
       },
       "/api/recent-players": () => Response.json(recentPlayers),
+      "/api/quick": () => Response.json({ ...quickExtra, match: quick, court: quickCourt } satisfies QuickSheet),
       "/api/media-devices": async () => Response.json(await audioDevices()),
+      // Read several times a second by the level meter while a feed's settings are open.
+      "/api/media-level/:court": (req: BunRequest<"/api/media-level/:court">) => {
+        const court = courtParam(req.params.court);
+        return Response.json(court ? (streams.get(court)?.level ?? null) : null);
+      },
       "/api/media/:court": {
         GET: (req: BunRequest<"/api/media/:court">) => {
           const court = courtParam(req.params.court);

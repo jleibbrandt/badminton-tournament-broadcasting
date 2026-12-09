@@ -99,6 +99,9 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
     if (state.stage === "idle") {
       if (state.upNext && (!umpire || state.umpireCanStart)) {
         step = { label: "Call to court", run: () => command({ type: "call" }) };
+      } else if (!tournament && match && !umpire) {
+        // A quick match that ended with a retirement.
+        step = { label: "Next match", run: () => go("/quick/next") };
       }
     } else if (state.stage === "warmup") {
       step = { label: "Start play", run: () => command({ type: "play" }) };
@@ -193,9 +196,9 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
     </div>
   );
 
-  // The scoresheet's details, and a retirement: tournament matches only.
+  // The scoresheet's details, and a retirement.
   const officials = state.officials;
-  const sheetHref = tournament && match ? `/#/t/${tournament}/print/scoresheet/${match.id}` : "";
+  const sheetHref = !match ? "" : tournament ? `/#/t/${tournament}/print/scoresheet/${match.id}` : "/#/quick/sheet";
   const officialInput = (field: "umpire" | "serviceJudge" | "lineJudges", label: string) => (
     <label className="official">
       {label}
@@ -208,7 +211,7 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
       />
     </label>
   );
-  const matchStrip = tournament && officials && live && (
+  const matchStrip = officials && live && (
     <div className="air-strip match-strip">
       <span className="control-label">Shuttles</span>
       <span className="segmented">
@@ -307,11 +310,15 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
               {mainButton ?? <p className="muted">It will appear here when it is called to court.</p>}
             </div>
           ) : (
-            <p className="muted">
-              {tournament
-                ? "No match is ready for this court. Send matches to it from the Matches tab."
-                : "Nothing is being scored."}
-            </p>
+            (mainButton ?? (
+              <p className="muted">
+                {tournament
+                  ? "No match is ready for this court. Send matches to it from the Matches tab."
+                  : match
+                    ? "Waiting for the next match."
+                    : "Nothing is being scored."}
+              </p>
+            ))
           )}
           {umpire && error && <p className="import-error">{error}</p>}
         </div>
@@ -342,7 +349,7 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
         <div className="confirm-layer">
           <div className="confirm-box">
             <p className="confirm-match">Who retired?</p>
-            <p className="muted">The match ends with the score as it stands and the other side goes through.</p>
+            <p className="muted">The match ends with the score as it stands and the other side wins.</p>
             <div className="buttons">
               {([0, 1] as Side[]).map((side) => (
                 <button key={side} onClick={() => command({ type: "retire", winner: side === 0 ? 1 : 0 })}>

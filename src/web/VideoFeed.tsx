@@ -4,7 +4,7 @@
 // VideoFeed is the settings form; VideoStatus is the on/off line beside the
 // on-air controls.
 import { useEffect, useState } from "react";
-import type { MediaConfig, MediaStatus } from "../shared/protocol";
+import type { AudioLevel, MediaConfig, MediaStatus } from "../shared/protocol";
 
 interface MediaState {
   config: MediaConfig;
@@ -103,6 +103,56 @@ export function VideoStatus({ court, settingsHref }: { court: number; settingsHr
       <a className="quiet-link" href={settingsHref}>
         {configured ? "Change in Settings" : "Set up in Settings"}
       </a>
+    </div>
+  );
+}
+
+/** The meter's scale runs from this many decibels below full scale up to full scale. */
+const METER_FLOOR = -60;
+
+/** A live level meter for a running feed's sound, measured after the gain. */
+function LevelMeter({ court }: { court: number }) {
+  const [level, setLevel] = useState<AudioLevel>(null);
+  useEffect(() => {
+    let stopped = false;
+    const read = () =>
+      fetch(`/api/media-level/${court}`)
+        .then((r) => r.json())
+        .then((next: AudioLevel) => !stopped && setLevel(next))
+        .catch(() => {});
+    read();
+    const timer = setInterval(read, 150);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [court]);
+
+  const width = (db: number) => `${Math.max(0, Math.min(100, ((db - METER_FLOOR) / -METER_FLOOR) * 100))}%`;
+  const silent = !level || level.peak <= METER_FLOOR;
+  const verdict = !level
+    ? "No sound is arriving"
+    : level.clipped
+      ? "Clipping: too loud, lower the gain"
+      : silent
+        ? "Silent"
+        : level.peak < -30
+          ? "Very quiet: raise the gain"
+          : level.peak > -6
+            ? "Loud: close to clipping"
+            : "Good";
+  return (
+    <div className="meter-row">
+      <div className={level?.clipped ? "meter clipped" : "meter"} role="img" aria-label={`Sound level: ${verdict}`}>
+        <div className="meter-rms" style={{ width: width(level?.rms ?? METER_FLOOR) }} />
+        <div className="meter-peak" style={{ left: width(level?.peak ?? METER_FLOOR) }} />
+        {/* The band to aim for with speech: peaks between -18 and -6. */}
+        <div className="meter-target" style={{ left: width(-18), width: `${(12 / -METER_FLOOR) * 100}%` }} />
+      </div>
+      <span className={level?.clipped || !level ? "import-error" : "muted"}>
+        {verdict}
+        {level && !silent && ` (peak ${level.peak.toFixed(0)} dB)`}
+      </span>
     </div>
   );
 }
@@ -214,6 +264,19 @@ export function VideoFeed({ court }: { court: number }) {
                 <option value="none">No sound</option>
               </select>
             </label>
+            {draft.audio !== "none" && (
+              <label className="narrow">
+                Gain (dB)
+                <input
+                  type="number"
+                  min={-30}
+                  max={40}
+                  step={1}
+                  value={draft.audioGainDb}
+                  onChange={(e) => set({ audioGainDb: Number(e.target.value) })}
+                />
+              </label>
+            )}
             {draft.audio === "device" && (
               <label className="narrow">
                 Delay (ms)
@@ -233,6 +296,17 @@ export function VideoFeed({ court }: { court: number }) {
               A camera's picture arrives later than a microphone's sound. Raise the delay until a clap is heard as
               it is seen.
             </p>
+          )}
+
+          {state.status.state === "live" && state.config.audio !== "none" && (
+            <>
+              <LevelMeter court={court} />
+              <p className="hint">
+                The bar is the sound going out, after the gain. Speak or clap: the line should reach the marked band.
+                If it says clipping, lower the gain; 6 dB is twice as loud. Save to apply a new gain (the feed
+                restarts for a moment).
+              </p>
+            </>
           )}
 
           <div className="row">

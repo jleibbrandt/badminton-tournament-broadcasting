@@ -382,7 +382,7 @@ function Graphics() {
   const clock = useBreakClock(state?.live && state.airInterval ? state.match : null, state?.lastActionAt ?? null, offset);
 
   // The bug steps aside while a full-screen graphic is up.
-  const bugMatch = state && state.bug !== "off" && !state.panel ? state.match : null;
+  const bugMatch = state && state.onShow && state.bug !== "off" && !state.panel ? state.match : null;
   const namesOnly = state?.bug === "names";
   const bug = useFade(bugMatch, bugMatch ? `${bugMatch.id}:${namesOnly}` : "");
   const panel = useFade(state?.panel ?? null, panelKey(state?.panel ?? null));

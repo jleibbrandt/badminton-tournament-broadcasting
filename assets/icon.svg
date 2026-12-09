@@ -1,7 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="48" fill="#10182b"/>
-  <rect x="28" y="60" width="200" height="136" rx="16" fill="#f5c518"/>
-  <rect x="124" y="60" width="8" height="136" fill="#10182b"/>
-  <text x="76" y="160" font-family="Arial, Helvetica, sans-serif" font-size="88" font-weight="700" text-anchor="middle" fill="#10182b">21</text>
-  <text x="180" y="160" font-family="Arial, Helvetica, sans-serif" font-size="88" font-weight="700" text-anchor="middle" fill="#10182b">19</text>
+  <!-- A shuttlecock on a dark tile: white feathers, red cork, in the app's own three colours. -->
+  <rect width="256" height="256" rx="56" fill="#14171c"/>
+  <g transform="rotate(38 128 128) translate(0 4)">
+    <!-- Feathers: a fan with a scalloped top edge -->
+    <path d="M106 168 L48 78 Q62 50 88 62 Q108 40 128 56 Q148 40 168 62 Q194 50 208 78 L150 168 Z" fill="#ffffff"/>
+    <!-- Feather shafts and the binding thread, cut out in the tile colour -->
+    <g stroke="#14171c" stroke-width="7" stroke-linecap="round" fill="none">
+      <path d="M118 166 L88 66"/>
+      <path d="M128 166 L128 60"/>
+      <path d="M138 166 L168 66"/>
+      <path d="M80 122 Q128 142 176 122" stroke-width="8"/>
+    </g>
+    <!-- Cork -->
+    <path d="M100 168 H156 V184 A28 28 0 0 1 100 184 Z" fill="#e0162f"/>
+    <rect x="100" y="168" width="56" height="10" fill="#ffffff"/>
+  </g>
 </svg>

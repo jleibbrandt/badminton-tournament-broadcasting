@@ -7,10 +7,12 @@
 // over a WebSocket, where the browser plays it with Media Source Extensions.
 // Picture and sound travel in the same stream, so they stay in step.
 import { getSetting, setSetting } from "./db";
-import type { MediaConfig, MediaStatus } from "../shared/protocol";
+import type { AudioLevel, MediaConfig, MediaStatus } from "../shared/protocol";
 import { codecsOf, defaultMedia, ffmpegArgs, Fragmenter } from "./mediaformat";
 
 const RESTART_MS = 3000;
+/** A peak this close to full scale counts as clipping. */
+const CLIP_DB = -0.5;
 
 export function ffmpegPath(): string | null {
   return process.env.FFMPEG_PATH || Bun.which("ffmpeg");
@@ -42,6 +44,36 @@ export class Stream {
   private bytes = 0;
   private fragments = 0;
   private since = 0;
+  /** Recent peak readings of the sound, newest last. */
+  private peaks: { at: number; db: number }[] = [];
+  private rms = -Infinity;
+
+  /** How loud the sound is now: the highest peak of the last third of a
+   *  second, and whether it has hit the top in the last three seconds. */
+  get level(): AudioLevel {
+    const now = Date.now();
+    const recent = this.peaks.filter((p) => now - p.at < 350);
+    if (this.status.state !== "live" || !recent.length) return null;
+    const floor = (db: number) => (Number.isFinite(db) ? Math.max(-90, Math.round(db * 10) / 10) : -90);
+    return {
+      peak: floor(Math.max(...recent.map((p) => p.db))),
+      rms: floor(this.rms),
+      clipped: this.peaks.some((p) => now - p.at < 3000 && p.db >= CLIP_DB),
+    };
+  }
+
+  private readLevel(line: string): boolean {
+    const reading = line.match(/lavfi\.astats\.Overall\.(Peak|RMS)_level=(\S+)/);
+    if (!reading) return /Parsed_ametadata/.test(line);
+    const db = reading[2] === "-inf" ? -Infinity : Number(reading[2]);
+    if (reading[1] === "RMS") this.rms = db;
+    else {
+      const now = Date.now();
+      this.peaks.push({ at: now, db });
+      while (this.peaks.length && now - this.peaks[0]!.at > 3000) this.peaks.shift();
+    }
+    return true;
+  }
 
   constructor(
     readonly court: number,
@@ -66,6 +98,7 @@ export class Stream {
     this.proc = null;
     this.init = null;
     this.codecs = null;
+    this.peaks = [];
   }
 
   private setStatus(state: MediaStatus["state"], message: string): void {
@@ -125,7 +158,8 @@ export class Stream {
     (async () => {
       const decoder = new TextDecoder();
       await eachChunk(proc.stderr, (chunk) => {
-        const lines = decoder.decode(chunk).split(/[\r\n]+/).filter((line) => line.trim());
+        // Level readings are taken out; what is left is FFmpeg talking.
+        const lines = decoder.decode(chunk).split(/[\r\n]+/).filter((line) => line.trim() && !this.readLevel(line));
         if (lines.length) lastError = lines.at(-1)!.replace(/^\[[^\]]+\]\s*/, "").slice(0, 200);
       });
     })().catch(() => {});

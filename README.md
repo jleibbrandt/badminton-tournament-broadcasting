@@ -27,6 +27,8 @@ during play.
 - [Where data is kept](#where-data-is-kept)
 - [Development](#development)
 
+Changes in each release are in the [changelog](CHANGELOG.md).
+
 ## Install and start
 
 1. Download `BadmintonScoreboard` for your computer from the
@@ -152,8 +154,9 @@ On the scoring screen:
 
 ## Retirements, officials and shuttles
 
-Under the on-air row, the scoring screen of a tournament match has a second
-row for the things a scoresheet records:
+Under the on-air row, the scoring screen has a second row for the things a
+scoresheet records. It is there for tournament matches and quick matches
+alike:
 
 - **Shuttles**: plus and minus count the shuttles used.
 - **Officials…**: the umpire, the service judge and the line judges.
@@ -183,9 +186,13 @@ offers the next step, so a changeover is a few presses in one place:
 To fill a court's queue, tick matches on the **Matches** tab and send them to
 the court together; the queue can be reordered on the **Broadcast** tab.
 
-Graphics follow along by themselves: the match intro is up during the warm-up,
-the result shows when it is confirmed, and then what is up next on that court.
-Choosing a graphic by hand takes over. The interval (one minute at 11 points)
+Graphics follow along by themselves: the match intro is up during the warm-up.
+When a match ends, the final score stays for five seconds, then the result
+card shows for 20 seconds (this can be changed), then it fades and the output
+is clear until the next match starts: no score is left up between matches.
+The video feed, if on, stays throughout. A quick match does the same when its
+last point is scored. Choosing a graphic by hand takes over. A TV scoreboard
+in the hall keeps the final score instead. The interval (one minute at 11 points)
 and the break between games (two minutes) are counted down on the control
 panel and tablet, and under the score bug on air. These can be changed in
 **Settings** on the home screen.
@@ -213,7 +220,8 @@ button, on landscape A4; choose "Save as PDF" in the print window to keep a
 copy instead.
 
 - **Scoresheet**: from a match's row on the Matches tab (once it has a court),
-  from the scoring screen, or from the "Match finished" screen. It carries the
+  from the scoring screen, or from the "Match finished" screen. A quick match
+  has one too, from its scoring screen. It carries the
   event, round, court, date, start and finish times, duration, umpire, service
   judge, line judges, shuttles used, the winner and the result, with room for
   signatures. The grid is laid out like an umpire's sheet: a row per player,
@@ -265,7 +273,14 @@ court:
 - the camera's address (RTSP is read over TCP), or use the test card;
 - whether to pass the camera's H.264 picture through untouched or re-encode it;
 - the sound for that court: the camera's own, or any microphone the PC can
-  see, with a delay to line it up with the picture.
+  see, with a delay to line it up with the picture;
+- a gain in decibels, to make a quiet microphone louder (6 dB is twice as
+  loud) or a loud one quieter.
+
+While a feed with sound is live, a level meter shows under its settings. The
+bar is the sound going out, after the gain. It says when no sound is arriving,
+when it is too quiet, and when it is clipping; aim for peaks inside the marked
+band. Changing the gain restarts the feed for a moment.
 
 A feed that is on starts again with the app. Each court's feed can be switched
 on and off from a tournament's **Broadcast** tab or the quick match setup

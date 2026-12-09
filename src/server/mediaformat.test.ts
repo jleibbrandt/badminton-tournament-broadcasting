@@ -80,7 +80,8 @@ describe("FFmpeg arguments", () => {
   test("a camera is read over TCP and passed through untouched by default", () => {
     const args = ffmpegArgs({ ...defaultMedia, enabled: true, camera });
     expect(args.join(" ")).toContain(`-rtsp_transport tcp -i ${camera}`);
-    expect(args.join(" ")).toContain("-map 0:v:0 -map 0:a:0? -c:v copy -c:a aac");
+    expect(args.join(" ")).toContain("-map 0:v:0 -map 0:a:0? -c:v copy -af ");
+    expect(args.join(" ")).toContain(" -c:a aac");
     expect(args.slice(-5)).toEqual(tail);
   });
 
@@ -100,6 +101,15 @@ describe("FFmpeg arguments", () => {
     expect(args).toContain("-b:v 4000k");
     expect(args).toContain("-an");
     expect(args).not.toContain("-c:a");
+  });
+
+  test("sound is measured after the gain, and silence has neither", () => {
+    const loud = ffmpegArgs({ ...defaultMedia, camera, audioGainDb: 12 });
+    expect(loud[loud.indexOf("-af") + 1]).toMatch(/^volume=12dB,astats=.*,ametadata=mode=print$/);
+    const plain = ffmpegArgs({ ...defaultMedia, camera });
+    expect(plain[plain.indexOf("-af") + 1]).toMatch(/^astats=/);
+    expect(ffmpegArgs({ ...defaultMedia, camera, audio: "none", audioGainDb: 12 })).not.toContain("-af");
+    expect(cleanMedia({ audioGainDb: 500 }).audioGainDb).toBe(40);
   });
 
   test("the test card needs no camera", () => {
