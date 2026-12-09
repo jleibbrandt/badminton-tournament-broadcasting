@@ -29,7 +29,10 @@ export type CourtMessage = {
   finishedAt: number | null;
   /** When the score last changed (server time), for timing intervals. */
   lastActionAt: number | null;
-  /** Scoresheet details of a tournament match: officials and shuttles used. */
+  /** False once a finished match has had its moment: the broadcast output then
+   *  shows nothing of it (but a result card, while one is on air) until the next match. */
+  onShow: boolean;
+  /** Scoresheet details of a match: officials and shuttles used. */
   officials: Officials | null;
   /** How the match on show ended, when it was not played to a finish. */
   ended: "retired" | "walkover" | null;
@@ -82,7 +85,7 @@ export interface AppSettings {
   /** The courts that are broadcast, e.g. [3, 4]: the ones with graphics and video feeds. */
   broadcastCourts: number[];
   /** Put graphics on air by themselves as a match moves along: the intro while
-   *  players warm up, the result when it is confirmed, then what is up next. */
+   *  players warm up, and the result shortly after it is confirmed. */
   autoGraphics: boolean;
   /** How long an automatic result stays up. */
   resultSeconds: number;
@@ -130,7 +133,13 @@ export interface MediaConfig {
   audioDevice: string;
   /** How long to hold the microphone back so it lines up with the picture. */
   audioDelayMs: number;
+  /** How much louder (or, below zero, quieter) to make the sound, in decibels. */
+  audioGainDb: number;
 }
+
+/** How loud a feed's sound is right now, after the gain, in decibels below
+ *  full scale (0 is the loudest there is). Null when there is no sound to measure. */
+export type AudioLevel = { peak: number; rms: number; clipped: boolean } | null;
 
 export interface MediaStatus {
   state: "off" | "starting" | "live" | "error";
@@ -141,5 +150,20 @@ export interface MediaStatus {
  *  the header follows as one binary message, then each fragment as another.
  *  `codecs` is null when there is no stream to show. */
 export type VideoMessage = { type: "video"; codecs: string | null };
+
+/** What a quick match keeps besides its score, for the scoresheet. */
+export interface QuickExtra {
+  officials: Officials;
+  /** The side that won because the other retired, or null. */
+  retired: Side | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+/** GET /api/quick: everything the quick match's scoresheet needs. */
+export interface QuickSheet extends QuickExtra {
+  match: Match;
+  court: number;
+}
 
 export const QUICK = "quick";

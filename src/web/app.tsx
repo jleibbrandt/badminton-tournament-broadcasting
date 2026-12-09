@@ -7,6 +7,7 @@ import { BWF_IMPORT_ROUTE, parseBwfPayload } from "../shared/bwf";
 import { BwfReceive } from "./BwfImport";
 import { go, InfoContext, SettingsContext } from "./common";
 import { Control } from "./Control";
+import { QuickSheetPage } from "./Print";
 import { Quick } from "./Quick";
 import { GlobalSettings } from "./Settings";
 import { TournamentPage } from "./Tournament";
@@ -169,7 +170,8 @@ function App() {
   } else if (parts[0] === "control") {
     const court = courtOf(parts[1]);
     screen = <Control key={court} court={court} umpire={false} />;
-  } else if (parts[0] === "quick") screen = <Quick next={parts[1] === "next"} />;
+  } else if (parts[0] === "quick" && parts[1] === "sheet") screen = <QuickSheetPage />;
+  else if (parts[0] === "quick") screen = <Quick next={parts[1] === "next"} />;
   else if (parts[0] === "settings") screen = <GlobalSettings />;
   else if (parts[0] === BWF_IMPORT_ROUTE) {
     // Everything after the route name is the payload from the bookmark button.

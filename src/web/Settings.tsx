@@ -78,9 +78,9 @@ export function GlobalSettings() {
               Put graphics on air automatically
             </label>
             <p className="hint">
-              The match intro goes up when a match is called to court and stays through the warm-up; the result
-              shows when it is confirmed, followed by what is up next on that court. Any graphic chosen by hand
-              takes over.
+              The match intro goes up when a match is called to court and stays through the warm-up; when a match
+              ends the final score stays for five seconds, the result card follows, and then the output is clear
+              (apart from the video feed) until the next match. Any graphic chosen by hand takes over.
             </p>
             <label className="narrow-field">
               Seconds the result stays up

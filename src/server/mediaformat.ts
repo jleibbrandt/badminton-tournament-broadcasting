@@ -12,6 +12,7 @@ export const defaultMedia: MediaConfig = {
   audio: "camera",
   audioDevice: "",
   audioDelayMs: 0,
+  audioGainDb: 0,
 };
 
 export function cleanMedia(input: Partial<MediaConfig>): MediaConfig {
@@ -27,13 +28,15 @@ export function cleanMedia(input: Partial<MediaConfig>): MediaConfig {
     audio: input.audio === "device" || input.audio === "none" ? input.audio : "camera",
     audioDevice: String(input.audioDevice ?? "").trim().slice(0, 200),
     audioDelayMs: number(input.audioDelayMs, -5000, 5000, 0),
+    audioGainDb: number(input.audioGainDb, -30, 40, 0),
   };
 }
 
 /** Arguments for one FFmpeg run. Passed as a list, never through a shell. */
 export function ffmpegArgs(config: MediaConfig, platform: NodeJS.Platform = process.platform): string[] {
   const test = config.camera === TEST_SOURCE;
-  const args = ["-hide_banner", "-loglevel", "warning", "-nostdin"];
+  // "info" rather than "warning" because the sound level readings are logged at that level.
+  const args = ["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"];
 
   // Input 0: the picture.
   if (test) {
@@ -73,7 +76,16 @@ export function ffmpegArgs(config: MediaConfig, platform: NodeJS.Platform = proc
   } else {
     args.push("-c:v", "copy");
   }
-  if (!audioMap.includes("-an")) args.push("-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2");
+  if (!audioMap.includes("-an")) {
+    // The gain, then a reading of the level after it: FFmpeg logs each
+    // frame's peak and average, which the level meter is drawn from.
+    const filters = [
+      ...(config.audioGainDb ? [`volume=${config.audioGainDb}dB`] : []),
+      "astats=metadata=1:reset=1:measure_overall=Peak_level+RMS_level:measure_perchannel=none",
+      "ametadata=mode=print",
+    ];
+    args.push("-af", filters.join(","), "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2");
+  }
 
   // Fragmented MP4: a header, then self-contained pieces each starting on a keyframe.
   args.push("-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1");

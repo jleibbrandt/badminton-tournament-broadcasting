@@ -153,7 +153,8 @@ function Setup(props: {
           <button className="go" onClick={startNew}>
             Start new match
           </button>
-          {started && (
+          {/* For correcting a name mid-match; once the match is over there is nothing to keep. */}
+          {inProgress && !fresh && (
             <button
               disabled={rulesChanged}
               onClick={() => {
@@ -161,7 +162,7 @@ function Setup(props: {
                 onDone();
               }}
             >
-              Keep score, update names only
+              Save names, keep the score
             </button>
           )}
           <button className="plain" onClick={() => setDraft(cleanConfig({ ...draft, teams: undefined }))}>

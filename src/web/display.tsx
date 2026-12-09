@@ -89,7 +89,9 @@ function TvBoard({ match }: { match: Match | null }) {
 function Display() {
   const [match, setMatch] = useState<Match | null>(null);
   useSocket<CourtMessage, never>(`court=${court}`, (message) => {
-    if (message.type === "court") setMatch(message.match);
+    // On a stream nothing stays up between matches: a finished match leaves
+    // after a few seconds. A TV in the hall keeps the final score instead.
+    if (message.type === "court") setMatch(tv || message.onShow ? message.match : null);
   });
   if (tv) return <TvBoard match={match} />;
   if (!match) return null;

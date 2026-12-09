@@ -1,8 +1,9 @@
 // Pages made for paper: a match's scoresheet, the order of play, and a draw.
 // Each opens in its own tab with a Print button; the browser does the rest.
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import type { QuickSheet } from "../shared/protocol";
 import { sheetGames } from "../shared/scoresheet";
-import { EVENT_NAMES, isDoubles, type Side } from "../shared/scoring";
+import { deriveView, EVENT_NAMES, isDoubles, type Match, type Side } from "../shared/scoring";
 import {
   entryName,
   eventTitle,
@@ -11,6 +12,7 @@ import {
   resultText,
   roundName,
   toScoringMatch,
+  type Officials,
   type TEvent,
   type TMatch,
   type Tournament,
@@ -21,11 +23,6 @@ const COLUMNS = 38;
 
 const clockTime = (at: number | null | undefined): string =>
   at ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-
-function duration(match: TMatch): string {
-  if (!match.startedAt || !match.finishedAt || match.finishedAt < match.startedAt) return "";
-  return `${Math.max(1, Math.round((match.finishedAt - match.startedAt) / 60000))} min`;
-}
 
 function Field({ label, value, wide }: { label: string; value: string; wide?: boolean }) {
   return (
@@ -55,43 +52,63 @@ function Band({ names, rows, from }: { names: string[]; rows: string[][]; from: 
   );
 }
 
-function Scoresheet({ doc, match }: { doc: Tournament; match: TMatch }) {
-  const event = doc.events.find((e) => e.id === match.eventId)!;
-  const scoring = toScoringMatch(doc, match);
-  const officials = officialsOf(match);
-  const names = scoring.config.teams.flatMap((team) => team.map((p) => (p.country ? `${p.name} (${p.country.toUpperCase()})` : p.name)));
-  const played = match.actions.length > 0 ? sheetGames(scoring) : [];
-  const games = Array.from({ length: Math.max(event.format.bestOf, played.length) }, (_, i) => played[i] ?? null);
-  const done = match.status === "done";
-  const winner = done && match.winner !== null ? entryName(doc, match.sides[match.winner]) : "";
-  const when = match.finishedAt ?? match.startedAt;
+/** Everything a scoresheet shows, wherever the match comes from. */
+interface Sheet {
+  title: string;
+  event: string;
+  court: string;
+  scheduled: string;
+  startedAt: number | null;
+  finishedAt: number | null;
+  officials: Officials;
+  /** The match as scored: names, format and the actions taken. */
+  match: Match;
+  /** Set once the match has a result. */
+  winner: Side | null;
+  result: string;
+  retired: boolean;
+}
+
+function SheetView({ sheet }: { sheet: Sheet }) {
+  const { match, officials } = sheet;
+  const { format, teams } = match.config;
+  const names = teams.flatMap((team) => team.map((p) => (p.country ? `${p.name} (${p.country.toUpperCase()})` : p.name)));
+  const played = match.actions.length > 0 ? sheetGames(match) : [];
+  const games = Array.from({ length: Math.max(format.bestOf, played.length) }, (_, i) => played[i] ?? null);
+  const done = sheet.winner !== null;
+  const side = (s: Side) => teams[s].map((p) => p.name).filter(Boolean).join(" / ") || "To be decided";
+  const when = sheet.finishedAt ?? sheet.startedAt;
+  const minutes =
+    sheet.startedAt && sheet.finishedAt && sheet.finishedAt >= sheet.startedAt
+      ? `${Math.max(1, Math.round((sheet.finishedAt - sheet.startedAt) / 60000))} min`
+      : "";
 
   return (
     <div className="sheet">
       <div className="sheet-head">
-        <h1>{doc.name}</h1>
+        <h1>{sheet.title}</h1>
         <span>Scoresheet</span>
       </div>
       <div className="sheet-fields">
-        <Field label="Event" value={eventTitle(event)} />
-        <Field label="Round" value={roundName(doc, match)} />
-        <Field label="Court" value={match.court ? String(match.court) : ""} />
+        <Field label="Event" value={sheet.event} />
+        <Field label="Round" value={match.config.round} />
+        <Field label="Court" value={sheet.court} />
         <Field label="Date" value={when ? new Date(when).toLocaleDateString() : ""} />
-        <Field label="Scheduled" value={match.time} />
-        <Field label="Started" value={clockTime(match.startedAt)} />
-        <Field label="Finished" value={clockTime(match.finishedAt)} />
-        <Field label="Duration" value={duration(match)} />
+        <Field label="Scheduled" value={sheet.scheduled} />
+        <Field label="Started" value={clockTime(sheet.startedAt)} />
+        <Field label="Finished" value={clockTime(sheet.finishedAt)} />
+        <Field label="Duration" value={minutes} />
         <Field label="Umpire" value={officials.umpire} />
         <Field label="Service judge" value={officials.serviceJudge} />
         <Field label="Shuttles" value={done || officials.shuttles ? String(officials.shuttles) : ""} />
-        <Field label="Scoring" value={`Best of ${event.format.bestOf} to ${event.format.points}`} />
+        <Field label="Scoring" value={`Best of ${format.bestOf} to ${format.points}`} />
         <Field label="Line judges" value={officials.lineJudges} wide />
       </div>
 
       <div className="sheet-sides">
-        {([0, 1] as Side[]).map((side) => (
-          <div key={side} className={done && match.winner === side ? "sheet-side won" : "sheet-side"}>
-            {entryName(doc, match.sides[side]) || "To be decided"}
+        {([0, 1] as Side[]).map((s) => (
+          <div key={s} className={sheet.winner === s ? "sheet-side won" : "sheet-side"}>
+            {side(s)}
           </div>
         ))}
       </div>
@@ -113,16 +130,68 @@ function Scoresheet({ doc, match }: { doc: Tournament; match: TMatch }) {
       })}
 
       <div className="sheet-fields sheet-foot">
-        <Field label="Winner" value={winner} wide />
-        <Field label="Result" value={done ? resultText(match) : ""} wide />
+        <Field label="Winner" value={sheet.winner !== null ? side(sheet.winner) : ""} wide />
+        <Field label="Result" value={sheet.result} wide />
         <Field label="Umpire's signature" value="" wide />
         <Field label="Referee's signature" value="" wide />
       </div>
       <p className="sheet-key">
         S first server, R first receiver. Each column is a rally: the winning side's score, in the row of the player
-        who serves next.{match.retired ? " The match ended with a retirement." : ""}
+        who serves next.{sheet.retired ? " The match ended with a retirement." : ""}
       </p>
     </div>
+  );
+}
+
+function Scoresheet({ doc, match }: { doc: Tournament; match: TMatch }) {
+  const event = doc.events.find((e) => e.id === match.eventId)!;
+  const done = match.status === "done";
+  const sheet: Sheet = {
+    title: doc.name,
+    event: eventTitle(event),
+    court: match.court ? String(match.court) : "",
+    scheduled: match.time,
+    startedAt: match.startedAt ?? null,
+    finishedAt: match.finishedAt,
+    officials: officialsOf(match),
+    match: { ...toScoringMatch(doc, match), config: { ...toScoringMatch(doc, match).config, round: roundName(doc, match) } },
+    winner: done ? match.winner : null,
+    result: done ? resultText(match) : "",
+    retired: !!match.retired,
+  };
+  return <SheetView sheet={sheet} />;
+}
+
+/** The quick match's scoresheet, at #/quick/sheet. */
+export function QuickSheetPage() {
+  const [data, setData] = useState<QuickSheet | null>(null);
+  useEffect(() => {
+    fetch("/api/quick")
+      .then((r) => r.json())
+      .then(setData)
+      .catch(() => {});
+  }, []);
+  if (!data) return <p className="waiting">Opening…</p>;
+  const view = deriveView(data.match);
+  const winner = data.retired ?? view.winner;
+  const games = view.games.filter((g) => g.score[0] + g.score[1] > 0).map((g) => `${g.score[0]}–${g.score[1]}`);
+  const sheet: Sheet = {
+    title: data.match.config.title || "Badminton Scoreboard",
+    event: EVENT_NAMES[data.match.config.event],
+    court: String(data.court),
+    scheduled: "",
+    startedAt: data.startedAt,
+    finishedAt: data.finishedAt,
+    officials: data.officials,
+    match: data.match,
+    winner,
+    result: winner === null ? "" : [...games, ...(data.retired !== null ? ["ret."] : [])].join("  "),
+    retired: data.retired !== null,
+  };
+  return (
+    <PrintFrame>
+      <SheetView sheet={sheet} />
+    </PrintFrame>
   );
 }
 
@@ -194,6 +263,10 @@ export function PrintPage(props: { doc: Tournament; rest: string[]; draw: (event
     );
   }
 
+  return <PrintFrame>{page}</PrintFrame>;
+}
+
+function PrintFrame({ children }: { children: ReactNode }) {
   return (
     <div className="print-page">
       <div className="bar no-print">
@@ -204,7 +277,7 @@ export function PrintPage(props: { doc: Tournament; rest: string[]; draw: (event
         </button>
         <button onClick={() => window.close()}>Close</button>
       </div>
-      {page}
+      {children}
     </div>
   );
 }
