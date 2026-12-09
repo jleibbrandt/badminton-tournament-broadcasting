@@ -80,10 +80,10 @@ export function ffmpegArgs(config: MediaConfig, platform: NodeJS.Platform = proc
     args.push("-c:v", "copy");
   }
   if (!audioMap.includes("-an")) {
-    // The gain, then a reading of the level after it: FFmpeg logs each
-    // frame's peak and average, which the level meter is drawn from.
+    // A reading of the level: FFmpeg logs each frame's peak and average, which
+    // the level meter is drawn from. The gain is not applied here but where
+    // the feed is played, so that it can be changed without restarting.
     const filters = [
-      ...(config.audioGainDb ? [`volume=${config.audioGainDb}dB`] : []),
       "astats=metadata=1:reset=1:measure_overall=Peak_level+RMS_level:measure_perchannel=none",
       "ametadata=mode=print",
     ];

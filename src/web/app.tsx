@@ -36,7 +36,7 @@ function Home() {
 
   const [stopped, setStopped] = useState(false);
   const quit = async () => {
-    if (!confirm("Stop Badminton Scoreboard? The displays and OBS graphics stop until it is started again.")) return;
+    // No "are you sure": closing the window does not ask either, and the two do the same thing.
     const response = await fetch("/api/quit", { method: "POST" }).catch(() => null);
     if (!response?.ok) return alert("The app can only be stopped from the PC it runs on.");
     setStopped(true);

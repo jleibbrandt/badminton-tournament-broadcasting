@@ -139,7 +139,14 @@ export interface MediaConfig {
 
 /** How loud a feed's sound is right now, after the gain, in decibels below
  *  full scale (0 is the loudest there is). Null when there is no sound to measure. */
-export type AudioLevel = { peak: number; rms: number; clipped: boolean } | null;
+export type AudioLevel = {
+  /** The loudest moment of the last third of a second. */
+  peak: number;
+  /** The loudest moment of the last twenty seconds: quiet spells between rallies do not count as silence. */
+  heard: number;
+  /** Whether it hit the top in the last five seconds. */
+  clipped: boolean;
+} | null;
 
 export interface MediaStatus {
   state: "off" | "starting" | "live" | "error";
@@ -149,7 +156,10 @@ export interface MediaStatus {
 /** Sent on a /ws?video=<court> socket before the stream's binary pieces:
  *  the header follows as one binary message, then each fragment as another.
  *  `codecs` is null when there is no stream to show. */
-export type VideoMessage = { type: "video"; codecs: string | null };
+export type VideoMessage =
+  | { type: "video"; codecs: string | null; gainDb: number }
+  /** The gain changed; it is applied where the feed is played, so nothing restarts. */
+  | { type: "gain"; gainDb: number };
 
 /** What a quick match keeps besides its score, for the scoresheet. */
 export interface QuickExtra {

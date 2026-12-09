@@ -13,6 +13,28 @@ export function playFeed(video: HTMLVideoElement, court: number): () => void {
   let queue: ArrayBuffer[] = [];
   let objectUrl = "";
 
+  // The gain is applied here, in the browser, so it can change without the
+  // feed restarting. A browser only lets sound be routed this way once it is
+  // allowed to play sound at all (always in OBS; after a click elsewhere), so
+  // this is tried again until it takes.
+  let gainDb = 0;
+  let audio: AudioContext | null = null;
+  let gain: GainNode | null = null;
+  const applyGain = () => {
+    try {
+      if (!gain) {
+        if (gainDb === 0) return;
+        audio ??= new AudioContext();
+        if (audio.state !== "running") return void audio.resume().catch(() => {});
+        gain = audio.createGain();
+        audio.createMediaElementSource(video).connect(gain).connect(audio.destination);
+      }
+      gain.gain.value = 10 ** (gainDb / 20);
+    } catch (error) {
+      console.warn("Gain could not be applied:", error);
+    }
+  };
+
   const reset = () => {
     queue = [];
     buffer = null;
@@ -67,7 +89,10 @@ export function playFeed(video: HTMLVideoElement, court: number): () => void {
     socket.onmessage = (event) => {
       if (typeof event.data === "string") {
         const message = JSON.parse(event.data) as VideoMessage;
-        if (message.type !== "video") return;
+        if (message.type !== "video" && message.type !== "gain") return;
+        gainDb = Number(message.gainDb) || 0;
+        applyGain();
+        if (message.type === "gain") return;
         if (message.codecs) begin(message.codecs);
         else reset();
       } else if (source) {
@@ -98,6 +123,7 @@ export function playFeed(video: HTMLVideoElement, court: number): () => void {
       });
     }
     video.classList.add("on");
+    applyGain();
   }, 500);
 
   return () => {
@@ -106,5 +132,6 @@ export function playFeed(video: HTMLVideoElement, court: number): () => void {
     clearInterval(watch);
     socket?.close();
     reset();
+    audio?.close().catch(() => {});
   };
 }

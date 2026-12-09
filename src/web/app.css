@@ -1323,24 +1323,42 @@ img.flag {
 
 .meter.clipped {
   border-color: #c8102e;
-  box-shadow: 0 0 0 2px #c8102e;
 }
 
-.meter-rms {
+.meter-bar {
   position: absolute;
   inset: 0 auto 0 0;
   background: #111;
-  transition: width 0.12s linear;
+  transition: width 0.3s linear;
 }
 
-.meter-peak {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 3px;
-  margin-left: -3px;
+.meter.clipped .meter-bar {
   background: #c8102e;
-  transition: left 0.12s linear;
+}
+
+/* A fixed width, so the words changing never shifts what is beside them. */
+.meter-text {
+  min-width: 70px;
+  font-size: 0.875rem;
+}
+
+.gain {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+}
+
+.gain input[type="range"] {
+  width: 180px;
+  padding: 0;
+  accent-color: #111;
+}
+
+.gain-value {
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
 }
 
 .meter-target {
