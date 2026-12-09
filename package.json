@@ -1,6 +1,6 @@
 {
   "name": "badminton-scoreboard",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Offline badminton tournament software with a broadcast scoreboard for OBS and TV, served from one small executable.",
   "license": "MIT",
   "private": true,
