@@ -283,6 +283,16 @@ bar is the sound going out, after the gain. It says when no sound is arriving,
 when it is too quiet, and when it is clipping; aim for peaks inside the marked
 band. Changing the gain restarts the feed for a moment.
 
+**Preview picture and sound**, under the meter, plays the feed as it goes out
+so you can look and listen in; use headphones if the microphone is close by.
+With the test card, "the camera's own sound" is a test tone that beeps once a
+second; choose a microphone or "No sound" to hear or silence the real thing.
+
+On a court's control panel, a **Sound** row appears while its feed is on. It
+shows the same level meter during the match, and a list to swap the sound
+input (another microphone, the camera, or none). Swapping restarts the feed
+for a moment.
+
 A feed that is on starts again with the app. Each court's feed can be switched
 on and off from a tournament's **Broadcast** tab or the quick match setup
 screen.

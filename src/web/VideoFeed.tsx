@@ -3,8 +3,9 @@
 // per court on this PC, not per tournament, so they are entered once.
 // VideoFeed is the settings form; VideoStatus is the on/off line beside the
 // on-air controls.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AudioLevel, MediaConfig, MediaStatus } from "../shared/protocol";
+import { playFeed } from "./feedplayer";
 
 interface MediaState {
   config: MediaConfig;
@@ -157,6 +158,84 @@ function LevelMeter({ court }: { court: number }) {
   );
 }
 
+/** The feed as it goes out, picture and sound, to look at and listen to. */
+function FeedPreview({ court }: { court: number }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLVideoElement>(null);
+  // Started by the click that opened it, which is what lets a browser play sound.
+  useEffect(() => (open && ref.current ? playFeed(ref.current, court) : undefined), [open, court]);
+  return (
+    <div className="stack">
+      <div>
+        <button type="button" onClick={() => setOpen(!open)}>
+          {open ? "Stop preview" : "Preview picture and sound"}
+        </button>
+      </div>
+      {open && (
+        <>
+          <video ref={ref} className="feed-preview" controls playsInline />
+          <span className="muted">
+            This is what the feed sends out, about a second behind. Use headphones if the microphone is nearby, or it
+            will pick itself up.
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The sound of a court's feed on its control panel: the level, and the input to swap. */
+export function CourtSound({ court }: { court: number }) {
+  const [state, setState] = useMedia(court);
+  const [devices, setDevices] = useState<string[]>(lastDevices);
+  useEffect(() => {
+    fetch("/api/media-devices")
+      .then((r) => r.json())
+      .then((names: string[]) => {
+        lastDevices = names;
+        setDevices(names);
+      })
+      .catch(() => {});
+  }, []);
+  // Nothing to show for a court whose feed is not on.
+  if (!state?.config.enabled) return null;
+  const config = state.config;
+  const change = (value: string) => {
+    const next: MediaConfig = value.startsWith("device:")
+      ? { ...config, audio: "device", audioDevice: value.slice(7) }
+      : { ...config, audio: value as "camera" | "none" };
+    saveMedia(court, next)
+      .then(setState)
+      .catch(() => {});
+  };
+  return (
+    <div className="air-strip sound-strip">
+      <span className="control-label">Sound</span>
+      {config.audio === "none" ? (
+        <span className="muted">No sound on this feed</span>
+      ) : state.status.state === "live" ? (
+        <LevelMeter court={court} />
+      ) : (
+        <StatusText status={state.status} />
+      )}
+      <select
+        aria-label="Sound input"
+        title="Changing the input restarts the feed for a moment"
+        value={config.audio === "device" ? `device:${config.audioDevice}` : config.audio}
+        onChange={(e) => change(e.target.value)}
+      >
+        <option value="camera">{config.camera === "test" ? "Test tone" : "The camera's own sound"}</option>
+        {[...new Set([...devices, config.audio === "device" ? config.audioDevice : ""].filter(Boolean))].map((name) => (
+          <option key={name} value={`device:${name}`}>
+            Microphone: {name}
+          </option>
+        ))}
+        <option value="none">No sound</option>
+      </select>
+    </div>
+  );
+}
+
 /** The settings form for one court's feed, for the Settings tab. */
 export function VideoFeed({ court }: { court: number }) {
   const [state, setState] = useMedia(court);
@@ -253,7 +332,9 @@ export function VideoFeed({ court }: { court: number }) {
                   else set({ audio: value as "camera" | "none" });
                 }}
               >
-                <option value="camera">The camera's own sound</option>
+                <option value="camera">
+                  {draft.camera === "test" ? "The test card's tone (beeps once a second)" : "The camera's own sound"}
+                </option>
                 {[...new Set([...devices, draft.audio === "device" ? draft.audioDevice : ""].filter(Boolean))].map(
                   (name) => (
                     <option key={name} value={`device:${name}`}>
@@ -298,16 +379,22 @@ export function VideoFeed({ court }: { court: number }) {
             </p>
           )}
 
+          {changed && state.config.enabled && (
+            <p className="import-error">
+              The feed is still running with the saved settings. Press Save to use the ones above.
+            </p>
+          )}
           {state.status.state === "live" && state.config.audio !== "none" && (
             <>
               <LevelMeter court={court} />
               <p className="hint">
                 The bar is the sound going out, after the gain. Speak or clap: the line should reach the marked band.
-                If it says clipping, lower the gain; 6 dB is twice as loud. Save to apply a new gain (the feed
-                restarts for a moment).
+                If it says clipping, lower the gain; 6 dB is twice as loud. With the test card and "the camera's own
+                sound", it is a test tone that beeps once a second.
               </p>
             </>
           )}
+          {state.status.state === "live" && <FeedPreview court={court} />}
 
           <div className="row">
             <button className="go" disabled={saving || !changed} onClick={() => save({ ...draft, enabled: state.config.enabled })}>

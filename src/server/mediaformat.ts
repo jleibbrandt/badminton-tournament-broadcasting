@@ -51,17 +51,20 @@ export function ffmpegArgs(config: MediaConfig, platform: NodeJS.Platform = proc
 
   // Input 1: separate sound, shifted to line up with the picture.
   let audioMap: string[] = ["-map", "0:a:0?"];
-  if (test) {
-    args.push("-re", "-f", "lavfi", "-i", "sine=frequency=880:beep_factor=2:sample_rate=48000");
-    audioMap = ["-map", "1:a:0"];
+  if (config.audio === "none") {
+    audioMap = ["-an"];
   } else if (config.audio === "device" && config.audioDevice) {
-    args.push("-use_wallclock_as_timestamps", "1", "-itsoffset", (config.audioDelayMs / 1000).toFixed(3));
+    // The test card keeps its own clock, so the microphone must not be put on this PC's.
+    if (!test) args.push("-use_wallclock_as_timestamps", "1");
+    args.push("-itsoffset", (config.audioDelayMs / 1000).toFixed(3));
     if (platform === "win32") args.push("-f", "dshow", "-i", `audio=${config.audioDevice}`);
     else if (platform === "darwin") args.push("-f", "avfoundation", "-i", `:${config.audioDevice}`);
     else args.push("-f", "pulse", "-i", config.audioDevice);
     audioMap = ["-map", "1:a:0"];
-  } else if (config.audio === "none") {
-    audioMap = ["-an"];
+  } else if (test) {
+    // The test card's own sound: a tone that beeps once a second.
+    args.push("-re", "-f", "lavfi", "-i", "sine=frequency=880:beep_factor=2:sample_rate=48000");
+    audioMap = ["-map", "1:a:0"];
   }
 
   args.push("-map", "0:v:0", ...audioMap);
