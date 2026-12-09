@@ -1051,3 +1051,254 @@ img.flag {
 .narrow-field input {
   max-width: 120px;
 }
+
+/* Guidance: the next step while setting up, and the short help on the home screen */
+
+.guide {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 24px;
+  border-bottom: 1px solid #ddd;
+  background: #f4f4f4;
+}
+
+.guide-label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #c8102e;
+}
+
+.how summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.how ol {
+  margin: 12px 0;
+  padding-left: 22px;
+}
+
+.how li {
+  margin-bottom: 8px;
+  line-height: 1.45;
+}
+
+/* Scoresheet details and retirement on the scoring screen */
+
+.match-strip {
+  background: #fff;
+}
+
+.shuttle-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  border-top: 1px solid #111;
+  border-bottom: 1px solid #111;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.officials-row {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+}
+
+.official {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.8rem;
+}
+
+.official input {
+  width: 220px;
+  padding: 6px 8px;
+}
+
+.group-title {
+  margin: 22px 0 6px;
+}
+
+.print-link {
+  margin-left: 6px;
+  font-size: 0.875rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+/* Pages for printing */
+
+.print-page {
+  min-height: 100%;
+  background: #fff;
+}
+
+.sheet {
+  max-width: 277mm;
+  margin: 0 auto;
+  padding: 18px 16px 40px;
+  font-size: 12px;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 2px solid #111;
+}
+
+.sheet-head h1 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.sheet-head span {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sheet-fields {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0 14px;
+}
+
+.sheet-field {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-height: 24px;
+  border-bottom: 1px solid #999;
+}
+
+.sheet-field.wide {
+  grid-column: span 2;
+}
+
+.sheet-label {
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #555;
+  white-space: nowrap;
+}
+
+.sheet-value {
+  font-weight: 600;
+}
+
+.sheet-sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 10px 0 4px;
+}
+
+.sheet-side {
+  padding: 6px 8px;
+  border: 1px solid #111;
+  font-size: 14px;
+}
+
+.sheet-side.won {
+  font-weight: 700;
+}
+
+.sheet-game {
+  margin-top: 8px;
+  break-inside: avoid;
+}
+
+.sheet-game-head {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+}
+
+.sheet-grid {
+  width: 100%;
+  margin-top: 3px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.sheet-grid th {
+  width: 150px;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 1px solid #111;
+  text-align: left;
+  font-size: 10px;
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sheet-grid td {
+  height: 17px;
+  padding: 0;
+  border: 1px solid #111;
+  text-align: center;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-grid tr.other-side th,
+.sheet-grid tr.other-side td {
+  border-top-width: 2px;
+}
+
+.sheet-foot {
+  margin-top: 12px;
+}
+
+.sheet-key {
+  margin: 8px 0 0;
+  font-size: 9px;
+  color: #555;
+}
+
+.print-list td,
+.print-list th {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+@page {
+  size: A4 landscape;
+  margin: 9mm;
+}
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .sheet {
+    max-width: none;
+    padding: 0;
+  }
+
+  .sheet .bracket {
+    font-size: 10px;
+  }
+}

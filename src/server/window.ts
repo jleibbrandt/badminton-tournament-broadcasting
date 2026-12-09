@@ -35,7 +35,8 @@ export function appBrowser(): string | null {
 
 function spawn(command: string[]): boolean {
   try {
-    Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).unref();
+    // windowsHide: the app has no console of its own on Windows, and a helper must not open one.
+    Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true }).unref();
     return true;
   } catch {
     return false;

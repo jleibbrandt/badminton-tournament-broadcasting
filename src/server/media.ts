@@ -94,7 +94,7 @@ export class Stream {
 
     const generation = ++this.generation;
     this.setStatus("starting", "Connecting to the camera…");
-    const proc = Bun.spawn([ffmpeg, ...ffmpegArgs(this.config)], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([ffmpeg, ...ffmpegArgs(this.config)], { stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true });
     this.proc = proc;
 
     const fragmenter = new Fragmenter(

@@ -12,7 +12,11 @@ import {
   entryName,
   eventMatches,
   eventTitle,
+  groupCount,
+  groupName,
+  groupsFinished,
   orderOfPlay,
+  resultText,
   roundName,
   standings,
   toScoringMatch,
@@ -24,6 +28,7 @@ import {
   type Tournament,
 } from "../shared/tournament";
 import { BwfSetup } from "./BwfImport";
+import { PrintPage } from "./Print";
 import { BugModeButtons } from "./Control";
 import {
   CopyField,
@@ -56,9 +61,15 @@ function sideName(doc: Tournament, match: TMatch, side: Side): string {
   return entryName(doc, match.sides[side]) || "To be decided";
 }
 
-function scoreText(match: TMatch): string {
-  if (match.walkover) return "Walkover";
-  return match.scores.map((s) => `${s[0]}–${s[1]}`).join("  ");
+const scoreText = resultText;
+
+/** A link to one of the pages made for printing; it opens in its own tab. */
+function PrintLink({ doc, to, children }: { doc: Tournament; to: string; children: string }) {
+  return (
+    <a className="print-link" href={`#/t/${doc.id}/print/${to}`} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  );
 }
 
 // ---------------------------------------------------------------- matches
@@ -80,6 +91,12 @@ function ResultEditor({ doc, match, run, onClose }: TabProps & { match: TMatch; 
   };
   const walkover = (winner: Side) => {
     run({ t: "walkover", matchId: match.id, winner });
+    onClose();
+  };
+  const typed = () =>
+    games.filter((g) => g[0] !== "" || g[1] !== "").map((g): [number, number] => [Number(g[0]) || 0, Number(g[1]) || 0]);
+  const retired = (side: Side) => {
+    run({ t: "retire", matchId: match.id, winner: side === 0 ? 1 : 0, scores: typed() });
     onClose();
   };
   return (
@@ -114,6 +131,16 @@ function ResultEditor({ doc, match, run, onClose }: TabProps & { match: TMatch; 
           Cancel
         </button>
       </div>
+      <div className="buttons">
+        <span className="muted">Stopped early? Enter the score as it stood, then:</span>
+        <button className="small" onClick={() => retired(0)}>
+          {sideName(doc, match, 0)} retired
+        </button>
+        <button className="small" onClick={() => retired(1)}>
+          {sideName(doc, match, 1)} retired
+        </button>
+      </div>
+      <p className="muted">A walkover is a match that never started; a retirement is one that stopped part-way.</p>
     </div>
   );
 }
@@ -178,6 +205,9 @@ function MatchesTab({ doc, run }: TabProps) {
           <input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} />
           Show finished matches
         </label>
+        <PrintLink doc={doc} to="matches">
+          Print order of play
+        </PrintLink>
         {pickedRows.length > 0 && (
           <span className="bulk">
             {pickedRows.length} selected
@@ -303,6 +333,12 @@ function MatchesTab({ doc, run }: TabProps) {
                       Reopen
                     </button>
                   )}
+                  {/* Before a match has a court its sheet would only add clutter. */}
+                  {ready(m) && (m.status !== "scheduled" || m.court !== null) && (
+                    <PrintLink doc={doc} to={`scoresheet/${m.id}`}>
+                      Scoresheet
+                    </PrintLink>
+                  )}
                 </td>
               </tr>,
               editing === m.id && m.status === "scheduled" && (
@@ -348,6 +384,7 @@ function Bracket({ doc, event }: { doc: Tournament; event: TEvent }) {
                       </span>
                       <span className="bracket-score">
                         {m.walkover ? (m.winner === side ? "w/o" : "") : m.scores.map((s) => s[side]).join(" ")}
+                        {m.retired && m.winner !== side && " ret."}
                       </span>
                     </div>
                   ))}
@@ -361,10 +398,11 @@ function Bracket({ doc, event }: { doc: Tournament; event: TEvent }) {
   );
 }
 
-function RoundRobin({ doc, event }: { doc: Tournament; event: TEvent }) {
-  const matches = eventMatches(doc, event.id);
+function GroupTable({ doc, event, group }: { doc: Tournament; event: TEvent; group?: number }) {
+  const matches = eventMatches(doc, event.id).filter((m) => group === undefined || m.group === group);
   return (
     <>
+      {group !== undefined && <h3 className="group-title">{groupName(group)}</h3>}
       <table className="list">
         <thead>
           <tr>
@@ -378,7 +416,7 @@ function RoundRobin({ doc, event }: { doc: Tournament; event: TEvent }) {
           </tr>
         </thead>
         <tbody>
-          {standings(doc, event.id).map((row, i) => (
+          {standings(doc, event.id, group).map((row, i) => (
             <tr key={row.entryId}>
               <td>{i + 1}</td>
               <td>{entryName(doc, row.entryId)}</td>
@@ -399,7 +437,7 @@ function RoundRobin({ doc, event }: { doc: Tournament; event: TEvent }) {
         <tbody>
           {matches.map((m) => (
             <tr key={m.id}>
-              <td>{roundName(doc, m)}</td>
+              <td>Round {m.round}</td>
               <td>
                 <span className={m.winner === 0 ? "won" : undefined}>{sideName(doc, m, 0)}</span>
                 <span className="versus"> v </span>
@@ -414,6 +452,45 @@ function RoundRobin({ doc, event }: { doc: Tournament; event: TEvent }) {
   );
 }
 
+function RoundRobin({ doc, event }: { doc: Tournament; event: TEvent }) {
+  const groups = groupCount(event);
+  return (
+    <>
+      {groups > 1 ? (
+        Array.from({ length: groups }, (_, g) => <GroupTable key={g} doc={doc} event={event} group={g} />)
+      ) : (
+        <GroupTable doc={doc} event={event} />
+      )}
+    </>
+  );
+}
+
+/** Turns a finished round robin into a knockout between its top finishers. */
+function Playoff({ doc, run, event }: TabProps & { event: TEvent }) {
+  const groups = groupCount(event);
+  const [advance, setAdvance] = useState(groups > 1 ? 2 : 4);
+  const made = doc.events.find((e) => e.source === `playoff:${event.id}`);
+  if (made) return <p className="muted no-print">The playoff is its own event: {made.name}.</p>;
+  if (!groupsFinished(doc, event)) {
+    return <p className="muted no-print">When every match here is finished, you can make a playoff from the final places.</p>;
+  }
+  return (
+    <div className="row section no-print">
+      <span>All matches are finished.</span>
+      <select aria-label="Who goes through" value={advance} onChange={(e) => setAdvance(Number(e.target.value))}>
+        {[1, 2, 3, 4].map((n) => (
+          <option key={n} value={n}>
+            {groups > 1 ? `Top ${n} of each group` : `Top ${n}`}
+          </option>
+        ))}
+      </select>
+      <button className="go" onClick={() => run({ t: "playoff", eventId: event.id, advance })}>
+        Make playoff draw
+      </button>
+    </div>
+  );
+}
+
 function Entries({ doc, run, event }: TabProps & { event: TEvent }) {
   const doubles = isDoubles(event.type);
   const entered = new Set(event.entries.flatMap((e) => e.players));
@@ -421,6 +498,8 @@ function Entries({ doc, run, event }: TabProps & { event: TEvent }) {
   const [first, setFirst] = useState("");
   const [second, setSecond] = useState("");
   const [seed, setSeed] = useState("");
+  const [groups, setGroups] = useState(1);
+  const maxGroups = Math.min(8, Math.floor(event.entries.length / 2));
 
   const add = () => {
     run({
@@ -518,17 +597,30 @@ function Entries({ doc, run, event }: TabProps & { event: TEvent }) {
       )}
 
       <div className="buttons section">
-        {(["knockout", "roundrobin"] as DrawType[]).map((type) => (
-          <button
-            key={type}
-            className="go"
-            disabled={event.entries.length < 2}
-            onClick={() => run({ t: "draw", eventId: event.id, type })}
-          >
-            {type === "knockout" ? "Make knockout draw" : "Make round robin"}
-          </button>
-        ))}
+        <button className="go" disabled={event.entries.length < 2} onClick={() => run({ t: "draw", eventId: event.id, type: "knockout" })}>
+          Make knockout draw
+        </button>
+        <button
+          className="go"
+          disabled={event.entries.length < 2}
+          onClick={() => run({ t: "draw", eventId: event.id, type: "roundrobin", groups: Math.min(groups, Math.max(1, maxGroups)) })}
+        >
+          Make round robin
+        </button>
+        {maxGroups > 1 && (
+          <select aria-label="Groups" value={Math.min(groups, maxGroups)} onChange={(e) => setGroups(Number(e.target.value))}>
+            {Array.from({ length: maxGroups }, (_, i) => (
+              <option key={i} value={i + 1}>
+                {i === 0 ? "in one group" : `in ${i + 1} groups`}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
+      <p className="muted">
+        Knockout: lose and you are out. Round robin: everyone in a group plays each other; seeds are spread across
+        the groups.
+      </p>
     </>
   );
 }
@@ -585,7 +677,13 @@ function EventsTab({ doc, run }: TabProps) {
             <span>
               {EVENT_NAMES[event.type]} · {event.entries.length} {event.entries.length === 1 ? "entry" : "entries"}
               {event.draw && ` · ${event.draw === "knockout" ? "Knockout" : "Round robin"}`}
+              {groupCount(event) > 1 && ` in ${groupCount(event)} groups`}
             </span>
+            {event.draw && (
+              <PrintLink doc={doc} to={`draw/${event.id}`}>
+                Print draw
+              </PrintLink>
+            )}
             {event.draw && (
               <button className="small" onClick={() => run({ t: "clearDraw", eventId: event.id })}>
                 Clear draw
@@ -603,7 +701,12 @@ function EventsTab({ doc, run }: TabProps) {
 
           {!event.draw && <Entries doc={doc} run={run} event={event} />}
           {event.draw === "knockout" && <Bracket doc={doc} event={event} />}
-          {event.draw === "roundrobin" && <RoundRobin doc={doc} event={event} />}
+          {event.draw === "roundrobin" && (
+            <>
+              <RoundRobin doc={doc} event={event} />
+              <Playoff doc={doc} run={run} event={event} />
+            </>
+          )}
         </div>
       )}
     </>
@@ -1090,6 +1193,30 @@ function BroadcastTab({ doc, run }: TabProps) {
 
 // -------------------------------------------------------------------- page
 
+type TabKey = (typeof TABS)[number][0];
+
+/** The one thing to do next while a tournament is being set up. Once matches
+ *  are under way the screens speak for themselves, so this goes away. */
+function nextStep(doc: Tournament): { text: string; tab?: TabKey } | null {
+  const undrawn = doc.events.find((e) => !e.draw);
+  if (doc.events.length === 0) {
+    return doc.players.length === 0
+      ? { text: "Add the players. If the draw is on the BWF website, import it from Events & draws instead.", tab: "players" }
+      : { text: "Create an event, for example Men's Singles, then enter players in it.", tab: "events" };
+  }
+  if (undrawn && undrawn.entries.length < 2) {
+    return doc.players.length < 2
+      ? { text: "Add the players who are taking part.", tab: "players" }
+      : { text: `Enter players in ${undrawn.name}.`, tab: "events" };
+  }
+  if (undrawn) return { text: `Make the draw for ${undrawn.name}. This creates its matches.`, tab: "events" };
+  const playable = doc.matches.filter((m) => !m.bye);
+  if (playable.length > 0 && playable.every((m) => m.status === "scheduled" && m.court === null)) {
+    return { text: "Give a match a court, then press Start. The scoring screen opens by itself.", tab: "matches" };
+  }
+  return null;
+}
+
 export function TournamentPage({ id, rest }: { id: string; rest: string[] }) {
   const [doc, setDoc] = useState<Tournament | null>(null);
   const [error, setError] = useState("");
@@ -1111,7 +1238,18 @@ export function TournamentPage({ id, rest }: { id: string; rest: string[] }) {
 
   if (!doc) return <p className="waiting">Opening…</p>;
 
+  if (rest[0] === "print") {
+    return (
+      <PrintPage
+        doc={doc}
+        rest={rest.slice(1)}
+        draw={(event) => (event.draw === "knockout" ? <Bracket doc={doc} event={event} /> : <RoundRobin doc={doc} event={event} />)}
+      />
+    );
+  }
+
   const tab = TABS.find(([key]) => key === rest[0])?.[0] ?? "matches";
+  const step = nextStep(doc);
   return (
     <div className="page">
       <div className="bar">
@@ -1132,6 +1270,17 @@ export function TournamentPage({ id, rest }: { id: string; rest: string[] }) {
           <button className="plain" onClick={() => setError("")}>
             Dismiss
           </button>
+        </div>
+      )}
+      {step && (
+        <div className="guide">
+          <span className="guide-label">Next step</span>
+          <span>{step.text}</span>
+          {step.tab && step.tab !== tab && (
+            <button className="small" onClick={() => go(`/t/${id}/${step.tab}`)}>
+              Go to {TABS.find(([key]) => key === step.tab)![1]}
+            </button>
+          )}
         </div>
       )}
       <div className="content">

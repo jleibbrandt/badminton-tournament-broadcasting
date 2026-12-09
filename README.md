@@ -18,7 +18,9 @@ during play.
 - [Importing draws from BWF](#importing-draws-from-bwf)
 - [Quick match](#quick-match)
 - [Scoring a match](#scoring-a-match)
+- [Retirements, officials and shuttles](#retirements-officials-and-shuttles)
 - [From one match to the next](#from-one-match-to-the-next)
+- [Printing and scoresheets](#printing-and-scoresheets)
 - [Broadcast graphics](#broadcast-graphics)
 - [Video feed (experimental)](#video-feed-experimental)
 - [Addresses](#addresses)
@@ -34,9 +36,12 @@ during play.
    to give the shortcut the scoreboard icon, download `icon.ico` from the same
    release, open the shortcut's Properties, choose Change Icon, and pick it.
 3. Double-click it. The app opens in its own window (it uses Edge or Chrome,
-   already on the PC, without tabs or an address bar). A small console window
-   also opens; closing that one stops the scoreboard. Double-clicking the icon
-   again while it is running brings the app window back.
+   already on the PC, without tabs or an address bar). Closing that window
+   leaves the scoreboard running in the background, so OBS and the displays
+   keep working; double-clicking the icon again brings the window back. To
+   stop it, press **Quit** on the home screen. On Windows nothing else opens;
+   on macOS a Terminal window opens alongside, and closing it also stops the
+   scoreboard.
 4. Windows may ask to allow the program through the firewall the first time.
    Allow it on private networks if a TV or tablet needs to connect.
 
@@ -59,19 +64,27 @@ the next. It belongs to the PC, not to a tournament.
 
 ## Running a tournament
 
-Create a tournament on the home screen. It has five tabs:
+Create a tournament on the home screen. Until the first match is on court, a
+**Next step** line under the tabs says what to do next and takes you there;
+the home screen has a short **How it works** list. A tournament has five tabs:
 
 1. **Players**: add players one at a time, or paste a list (one per line,
    optionally followed by a comma and the country). A portrait can be added
    per player for the match graphics. Click a country to change it.
 2. **Events & draws**: add an event (singles, doubles or mixed), enter players
    or pairs with optional seeds, then make a knockout draw or a round robin.
-   Knockout draws keep seeds apart and give byes to the top seeds. Draws can
-   also be [imported from BWF](#importing-draws-from-bwf).
+   Knockout draws keep seeds apart and give byes to the top seeds. A round
+   robin can be played in one group or several (Group A, Group B and so on);
+   seeds are spread across the groups and each group has its own table. When
+   every group match is finished, **Make playoff draw** creates a knockout
+   event from the top one to four of each group, arranged so that two players
+   from the same group do not meet in the first round. Draws can also be
+   [imported from BWF](#importing-draws-from-bwf).
 3. **Matches**: the matches in order of play, qualifying first. Give a match a
    court and a time, or tick several and send them to a court together.
    **Start** calls a match to its court and opens the control panel. **Enter
-   result** records the score of a match played elsewhere, or a walkover.
+   result** records the score of a match played elsewhere, a walkover, or a
+   retirement (type the score as it stood, then choose who retired).
    Winners move through the bracket on their own, qualifiers take their places
    in the main draw, and round-robin tables update as results come in. The
    list shows the next 80 matches; **Show all** shows the rest.
@@ -137,6 +150,22 @@ On the scoring screen:
   receives.
 - **Swap sides** changes which side is on the left of this screen only.
 
+## Retirements, officials and shuttles
+
+Under the on-air row, the scoring screen of a tournament match has a second
+row for the things a scoresheet records:
+
+- **Shuttles**: plus and minus count the shuttles used.
+- **Officials…**: the umpire, the service judge and the line judges.
+- **Retirement…**: ends the match when a player cannot go on. Choose who
+  retired; the score stands as it is and the other side wins and moves on. It
+  shows as "ret." after the score, and "Retired" on the result graphic. Like
+  any result it can be taken back for 30 seconds, or reopened later from the
+  Matches tab.
+
+The app records when play started (the end of the warm-up) and when the result
+was confirmed.
+
 ## From one match to the next
 
 One button at the bottom right of the control panel (and the tablet) always
@@ -176,6 +205,24 @@ On the control panel, with nothing typed into:
 | Esc | Close the result check |
 
 The umpire's tablet has the first three only.
+
+## Printing and scoresheets
+
+Three pages are made for paper. Each opens in its own tab with a **Print**
+button, on landscape A4; choose "Save as PDF" in the print window to keep a
+copy instead.
+
+- **Scoresheet**: from a match's row on the Matches tab (once it has a court),
+  from the scoring screen, or from the "Match finished" screen. It carries the
+  event, round, court, date, start and finish times, duration, umpire, service
+  judge, line judges, shuttles used, the winner and the result, with room for
+  signatures. The grid is laid out like an umpire's sheet: a row per player,
+  a column per rally, the winning side's score written in the row of the
+  player who serves next, and S and R marking the first server and receiver
+  of each game. Printed before the match, it is a blank sheet with the names
+  filled in. A result typed in afterwards has game scores but no rallies.
+- **Order of play**: **Print order of play** on the Matches tab.
+- **Draw**: **Print draw** on an event, for a bracket or the group tables.
 
 ## Broadcast graphics
 
@@ -281,6 +328,7 @@ Building on Windows itself (`bun run build`) also embeds the icon in the `.exe`.
 | --- | --- |
 | `src/shared/scoring.ts` | One match: the badminton rules, as pure functions |
 | `src/shared/tournament.ts` | Players, events, draws, queues, results and graphics state, as pure functions |
+| `src/shared/scoresheet.ts` | The rally-by-rally grid of a scoresheet, worked out from a match's actions |
 | `src/shared/bwf.ts` | Reading draws from bwfbadminton.com: the bookmark button and the converter |
 | `src/shared/protocol.ts` | Messages between the server and the screens |
 | `src/server/main.ts` | HTTP and WebSocket server; owns all data |
@@ -289,6 +337,7 @@ Building on Windows itself (`bun run build`) also embeds the icon in the `.exe`.
 | `src/server/media.ts`, `mediaformat.ts` | Experimental video feed: runs FFmpeg and relays its output to the graphics page |
 | `src/web/app.tsx` | The app shell and home screen |
 | `src/web/Tournament.tsx`, `BwfImport.tsx` | A tournament's tabs |
+| `src/web/Print.tsx` | The scoresheet, order of play and draw, for printing |
 | `src/web/Control.tsx`, `Scoring.tsx`, `clock.ts` | A court's control panel and umpire screen |
 | `src/web/Quick.tsx` | Quick match setup |
 | `src/web/Settings.tsx`, `VideoFeed.tsx` | Settings for the PC |

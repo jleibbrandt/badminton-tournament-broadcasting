@@ -68,7 +68,7 @@ function Versus({ match, heading }: { match: Match; heading?: string }) {
 }
 
 function Result({ view }: { view: Extract<PanelView, { kind: "result" }> }) {
-  const { match, winner, walkover } = view;
+  const { match, winner, walkover, retired } = view;
   const games = deriveView(match).games.filter((g) => g.score[0] + g.score[1] > 0);
   return (
     <div className="card">
@@ -86,6 +86,7 @@ function Result({ view }: { view: Extract<PanelView, { kind: "result" }> }) {
                   <span className={g.score[1] > g.score[0] ? "won" : undefined}>{g.score[1]}</span>
                 </div>
               ))}
+              {retired && <span className="card-note">Retired</span>}
             </div>
           )}
         </div>

@@ -499,3 +499,11 @@
     animation: none;
   }
 }
+
+.card-note {
+  align-self: center;
+  font-size: 1.1vw;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}

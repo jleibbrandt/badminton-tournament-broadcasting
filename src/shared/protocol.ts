@@ -1,7 +1,7 @@
 // Messages exchanged over the WebSocket. A socket subscribes to one thing,
 // chosen by its URL: /ws?doc=<tournament id>, /ws?doc=quick, or /ws?court=<n>.
-import type { Command, Match } from "./scoring";
-import type { BugMode, PanelView, TCommand, TMatch, Tournament } from "./tournament";
+import type { Command, Match, Side } from "./scoring";
+import type { BugMode, Officials, PanelView, TCommand, TMatch, Tournament } from "./tournament";
 
 /** Sent to the app when it has a tournament or the quick match open. */
 export type DocMessage =
@@ -29,6 +29,10 @@ export type CourtMessage = {
   finishedAt: number | null;
   /** When the score last changed (server time), for timing intervals. */
   lastActionAt: number | null;
+  /** Scoresheet details of a tournament match: officials and shuttles used. */
+  officials: Officials | null;
+  /** How the match on show ended, when it was not played to a finish. */
+  ended: "retired" | "walkover" | null;
   /** Whether an umpire's tablet may call the next match to court. */
   umpireCanStart: boolean;
   /** Whether the interval countdown is shown on air. */
@@ -59,6 +63,10 @@ export type CourtCommand =
   | { type: "finish" }
   /** Takes back the result just confirmed. */
   | { type: "undoFinish" }
+  /** Ends the match because the other side retired; `winner` is who goes through. */
+  | { type: "retire"; winner: Side }
+  /** Changes the scoresheet details of the match on court. */
+  | ({ type: "officials" } & Partial<Officials>)
   | { type: "graphics"; bug?: BugMode; panel?: CourtPanel | null };
 
 /** A court command that could not be carried out. */
