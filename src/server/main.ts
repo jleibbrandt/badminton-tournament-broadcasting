@@ -27,6 +27,7 @@ import {
   BUG_MODES,
   courtGraphics,
   courtMatch,
+  officialsOf,
   entryName,
   fillQualifiers,
   nextForCourt,
@@ -137,6 +138,8 @@ function courtPayload(court: number): string {
     upNext: null,
     finishedAt: null,
     lastActionAt: null,
+    officials: null,
+    ended: null,
     bug: "score",
     panel: null,
     ...common,
@@ -147,7 +150,7 @@ function courtPayload(court: number): string {
       let panel: PanelView | null = null;
       if (quickGraphics.panel === "versus") panel = { kind: "versus", match: quick };
       else if (quickGraphics.panel === "result" && view.winner !== null) {
-        panel = { kind: "result", match: quick, winner: view.winner, walkover: false };
+        panel = { kind: "result", match: quick, winner: view.winner, walkover: false, retired: false };
       }
       message = {
         ...message,
@@ -180,6 +183,8 @@ function courtPayload(court: number): string {
         },
         finishedAt: !live && onCourt && !onCourt.walkover ? onCourt.finishedAt : null,
         lastActionAt: (live && onCourt!.lastActionAt) || null,
+        officials: onCourt ? officialsOf(onCourt) : null,
+        ended: !onCourt || live ? null : onCourt.retired ? "retired" : onCourt.walkover ? "walkover" : null,
         // In warm-up there is no score to show yet, only who is playing.
         bug: live && onCourt!.warmup && graphics.bug === "score" ? "names" : graphics.bug,
         panel: resolvePanel(doc, graphics.panel),
@@ -201,7 +206,7 @@ function cancelAuto(court: number): void {
 /** Called after a tournament command has been applied, with the match it was about. */
 function autoGraphics(id: string, command: TCommand): void {
   if (!appSettings.autoGraphics) return;
-  if (command.t !== "start" && command.t !== "play" && command.t !== "finish" && command.t !== "unfinish") return;
+  if (!["start", "play", "finish", "retire", "unfinish"].includes(command.t) || !("matchId" in command)) return;
   const doc = tournament(id);
   const m = doc?.matches.find((x) => x.id === command.matchId);
   if (!doc || !m || m.court === null) return;
@@ -219,7 +224,7 @@ function autoGraphics(id: string, command: TCommand): void {
   } else if (command.t === "unfinish" && (showing("result") || panel?.kind === "next")) {
     // Back to scoring: neither the result nor what comes next belongs on air now.
     air(null);
-  } else if (command.t === "finish") {
+  } else if (command.t === "finish" || command.t === "retire") {
     air({ kind: "result", matchId: m.id });
     autoTimers.set(
       court,
@@ -303,6 +308,11 @@ function onCourtCommand(court: number, command: CourtCommand): string | undefine
     return applyToTournament(active, { t: "score", matchId: onCourt.id, command: scoring });
   }
   if (command.type === "finish") return applyToTournament(active, { t: "finish", matchId: onCourt.id });
+  if (command.type === "retire") return applyToTournament(active, { t: "retire", matchId: onCourt.id, winner: command.winner });
+  if (command.type === "officials") {
+    const { type: _, ...details } = command;
+    return applyToTournament(active, { ...details, t: "officials", matchId: onCourt.id });
+  }
 }
 
 /** Replaces the quick match, noting when it changed and who has played. */
@@ -494,6 +504,17 @@ function start() {
           headers: { "Content-Type": photo.type, "Cache-Control": "public, max-age=31536000, immutable" },
         });
       },
+      // Stops the app. Only from this PC: the Quit button on the home screen.
+      "/api/quit": {
+        POST: (req: Request) => {
+          const from = server.requestIP(req)?.address ?? "";
+          if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(from)) {
+            return Response.json({ error: "The app can only be stopped from the PC it runs on." }, { status: 403 });
+          }
+          setTimeout(() => process.exit(0), 200);
+          return Response.json({ ok: true });
+        },
+      },
       "/api/info": () =>
         Response.json({
           app: APP,
@@ -657,7 +678,7 @@ for (const signal of ["exit", "SIGINT", "SIGTERM"] as const) {
   });
 }
 
-console.log("Badminton Scoreboard is running. Close this window to stop it.\n");
+console.log("Badminton Scoreboard is running. Use Quit on its home screen to stop it.\n");
 console.log(`  App             ${localUrl}`);
 console.log(`  Court display   ${localUrl}/display?court=1`);
 for (const address of lanAddresses()) {

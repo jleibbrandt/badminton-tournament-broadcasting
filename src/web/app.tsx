@@ -33,11 +33,25 @@ function Home() {
     go(`/t/${id}/players`);
   };
 
+  const [stopped, setStopped] = useState(false);
+  const quit = async () => {
+    if (!confirm("Stop Badminton Scoreboard? The displays and OBS sources stop updating until it is started again.")) return;
+    const response = await fetch("/api/quit", { method: "POST" }).catch(() => null);
+    if (!response?.ok) return alert("The app can only be stopped from the PC it runs on.");
+    setStopped(true);
+    // An app window closes itself; a browser tab may refuse, so the message below stays.
+    window.close();
+  };
+
   const remove = async (t: TournamentSummary) => {
     if (!confirm(`Delete "${t.name}" and everything in it? This cannot be undone.`)) return;
     await fetch(`/api/tournaments/${t.id}`, { method: "DELETE" });
     load();
   };
+
+  if (stopped) {
+    return <p className="waiting">Badminton Scoreboard has stopped. You can close this window. Open it again from its icon.</p>;
+  }
 
   return (
     <div className="page">
@@ -45,6 +59,9 @@ function Home() {
         <span className="bar-title">Badminton Scoreboard</span>
         <button onClick={() => go("/quick")}>Quick match</button>
         <button onClick={() => go("/settings")}>Settings</button>
+        <button onClick={quit} title="Stops the app. Closing this window alone leaves it running for OBS.">
+          Quit
+        </button>
       </div>
       <div className="content narrow-content">
         <h1>Tournaments</h1>
@@ -85,6 +102,30 @@ function Home() {
             No tournaments yet. Create one above, or use Quick match to score a single match without any setup.
           </p>
         )}
+
+        <details className="section how" open={list?.length === 0}>
+          <summary>How it works</summary>
+          <ol>
+            <li>
+              <b>Create a tournament</b> and add its players and events, or import the draws from the BWF website.
+              For one match with no setup, use <b>Quick match</b>.
+            </li>
+            <li>
+              <b>Make the draw</b> for each event. Its matches appear on the Matches tab in order of play.
+            </li>
+            <li>
+              <b>Give a match a court and press Start.</b> The scoring screen opens; the button at the bottom right
+              always offers the next thing to do.
+            </li>
+            <li>
+              <b>For the stream</b>, copy the court's link from the Broadcast tab into OBS as a Browser source. Do
+              this once; the app then controls what is shown.
+            </li>
+          </ol>
+          <p className="muted">
+            Inside a tournament, a "Next step" line shows what to do until the first match is on court.
+          </p>
+        </details>
       </div>
     </div>
   );

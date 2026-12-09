@@ -14,7 +14,7 @@ import {
   type CourtPanel,
   type CourtTime,
 } from "../shared/protocol";
-import { deriveView, teamLabel, type Match } from "../shared/scoring";
+import { deriveView, teamLabel, type Match, type Side } from "../shared/scoring";
 import type { BugMode } from "../shared/tournament";
 import { useBreakClock } from "./clock";
 import { go } from "./common";
@@ -59,6 +59,8 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
   const [state, setState] = useState<CourtMessage | null>(null);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [retiring, setRetiring] = useState(false);
+  const [showOfficials, setShowOfficials] = useState(false);
   // How far this device's clock is behind the server's.
   const [offset, setOffset] = useState(0);
   const [, tick] = useState(0);
@@ -88,6 +90,7 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
   }, [state?.finishedAt, undoLeft > 0]);
   useEffect(() => {
     if (!over || !live) setConfirming(false);
+    if (!live) setRetiring(false);
   }, [over, live]);
 
   // ---- The next step ----
@@ -122,7 +125,10 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
     if (["INPUT", "SELECT", "TEXTAREA", "BUTTON", "A"].includes(target.tagName)) return;
     const key = e.key.toLowerCase();
     if (key === " " || key === "enter") step?.run();
-    else if (key === "escape") setConfirming(false);
+    else if (key === "escape") {
+      setConfirming(false);
+      setRetiring(false);
+    }
     else if (key === "1") command({ type: "graphics", bug: "score" });
     else if (key === "2") command({ type: "graphics", bug: "names" });
     else if (key === "3") command({ type: "graphics", bug: "off" });
@@ -187,6 +193,59 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
     </div>
   );
 
+  // The scoresheet's details, and a retirement: tournament matches only.
+  const officials = state.officials;
+  const sheetHref = tournament && match ? `/#/t/${tournament}/print/scoresheet/${match.id}` : "";
+  const officialInput = (field: "umpire" | "serviceJudge" | "lineJudges", label: string) => (
+    <label className="official">
+      {label}
+      <input
+        key={officials?.[field]}
+        defaultValue={officials?.[field]}
+        onBlur={(e) => {
+          if (e.target.value !== officials?.[field]) command({ type: "officials", [field]: e.target.value });
+        }}
+      />
+    </label>
+  );
+  const matchStrip = tournament && officials && live && (
+    <div className="air-strip match-strip">
+      <span className="control-label">Shuttles</span>
+      <span className="segmented">
+        <button
+          className="small"
+          aria-label="One shuttle fewer"
+          disabled={officials.shuttles === 0}
+          onClick={() => command({ type: "officials", shuttles: officials.shuttles - 1 })}
+        >
+          −
+        </button>
+        <span className="shuttle-count">{officials.shuttles}</span>
+        <button className="small" aria-label="One more shuttle" onClick={() => command({ type: "officials", shuttles: officials.shuttles + 1 })}>
+          +
+        </button>
+      </span>
+      <button className="small" onClick={() => setShowOfficials(!showOfficials)}>
+        {showOfficials ? "Hide officials" : officials.umpire ? `Umpire: ${officials.umpire}` : "Officials…"}
+      </button>
+      <button className="small" disabled={over} onClick={() => setRetiring(true)}>
+        Retirement…
+      </button>
+      {!umpire && (
+        <a className="preview-link" href={sheetHref} target="_blank" rel="noreferrer">
+          Scoresheet
+        </a>
+      )}
+      {showOfficials && (
+        <div className="officials-row">
+          {officialInput("umpire", "Umpire")}
+          {officialInput("serviceJudge", "Service judge")}
+          {officialInput("lineJudges", "Line judges")}
+        </div>
+      )}
+    </div>
+  );
+
   const mainButton = step && (
     <button className="go next-step" onClick={step.run}>
       {step.label}
@@ -194,8 +253,14 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
   );
 
   // Clicking leaves the keyboard on the button just pressed, where Space or
-  // Enter would press it again; hand the keys back to the page instead.
-  const releaseFocus = () => setTimeout(() => (document.activeElement as HTMLElement | null)?.blur(), 0);
+  // Enter would press it again; hand the keys back to the page instead. Only
+  // buttons and links: taking focus from a dropdown closes it as it opens
+  // (on Windows), and a text box must keep it to be typed in.
+  const releaseFocus = () =>
+    setTimeout(() => {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && ["BUTTON", "A"].includes(active.tagName)) active.blur();
+    }, 0);
 
   if (!match || !live) {
     return (
@@ -213,7 +278,17 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
               <p>
                 {teamLabel(match, 0)} v {teamLabel(match, 1)}
               </p>
-              <p className="idle-score">{gameScores(match).join("  ")}</p>
+              <p className="idle-score">
+                {state.ended === "walkover" ? "Walkover" : gameScores(match).join("  ")}
+                {state.ended === "retired" && " ret."}
+              </p>
+              {!umpire && sheetHref && (
+                <p>
+                  <a href={sheetHref} target="_blank" rel="noreferrer">
+                    Print the scoresheet
+                  </a>
+                </p>
+              )}
               {undoLeft > 0 && (
                 <p>
                   <button onClick={() => command({ type: "undoFinish" })}>Take back this result</button>
@@ -251,13 +326,37 @@ export function Control({ court, umpire }: { court: number; umpire: boolean }) {
         connected={connected}
         send={(scoring) => command({ type: "score", command: scoring })}
         title={`Court ${court}`}
-        strip={strip ?? (error ? <div className="air-strip import-error">{error}</div> : null)}
+        strip={
+          <>
+            {strip ?? (error ? <div className="air-strip import-error">{error}</div> : null)}
+            {matchStrip}
+          </>
+        }
         bar={nav}
         locked={state.stage === "warmup"}
         // At an interval the status line already says so; between games it names the winner.
         note={clock ? (clock.label === "Interval" ? clock.text : `Break ${clock.text}`) : undefined}
         action={mainButton}
       />
+      {retiring && !over && (
+        <div className="confirm-layer">
+          <div className="confirm-box">
+            <p className="confirm-match">Who retired?</p>
+            <p className="muted">The match ends with the score as it stands and the other side goes through.</p>
+            <div className="buttons">
+              {([0, 1] as Side[]).map((side) => (
+                <button key={side} onClick={() => command({ type: "retire", winner: side === 0 ? 1 : 0 })}>
+                  {teamLabel(match, side)} retired
+                </button>
+              ))}
+            </div>
+            <button className="plain" onClick={() => setRetiring(false)}>
+              Back to scoring
+            </button>
+            <p className="muted">It can be taken back for 30 seconds afterwards.</p>
+          </div>
+        </div>
+      )}
       {confirming && over && (
         <div className="confirm-layer">
           <div className="confirm-box">

@@ -52,6 +52,8 @@ export interface Entry {
   /** Set on a place held for a qualifier, e.g. "Qualification - Q2". It stays
    *  after the qualifier is known, so the place can be handed back if needed. */
   placeholder?: string;
+  /** The round-robin group the entry was drawn into (0 = Group A), when the event has several. */
+  group?: number;
 }
 
 export type DrawType = "knockout" | "roundrobin";
@@ -66,6 +68,8 @@ export interface TEvent {
   entries: Entry[];
   /** Where an imported draw came from, so importing it again replaces it. */
   source?: string;
+  /** How many groups a round robin was drawn in, when more than one. */
+  groups?: number;
 }
 
 export type MatchStatus = "scheduled" | "live" | "done";
@@ -79,6 +83,8 @@ export interface TMatch {
   index: number;
   /** Round name supplied by an imported draw; otherwise worked out from the bracket. */
   label?: string;
+  /** The round-robin group the match belongs to (0 = Group A), when the event has several. */
+  group?: number;
   /** Entry ids. Null means not yet known (or the empty side of a bye). */
   sides: [string | null, string | null];
   bye: boolean;
@@ -96,10 +102,46 @@ export interface TMatch {
   actions: Action[];
   winner: Side | null;
   walkover: boolean;
+  /** True when the match ended because the loser retired; `scores` is then how it stood. */
+  retired?: boolean;
   /** Game scores, filled in when the match is finished. */
   scores: [number, number][];
+  /** When play started (the end of the warm-up). */
+  startedAt?: number;
   finishedAt: number | null;
+  /** For the scoresheet. */
+  umpire?: string;
+  serviceJudge?: string;
+  lineJudges?: string;
+  /** Shuttles used so far. */
+  shuttles?: number;
 }
+
+/** The scoresheet details kept with a match besides its score. */
+export interface Officials {
+  umpire: string;
+  serviceJudge: string;
+  lineJudges: string;
+  shuttles: number;
+}
+
+export function officialsOf(match: TMatch): Officials {
+  return {
+    umpire: match.umpire ?? "",
+    serviceJudge: match.serviceJudge ?? "",
+    lineJudges: match.lineJudges ?? "",
+    shuttles: match.shuttles ?? 0,
+  };
+}
+
+/** A finished match's score as text: "21–15 21–18", "21–15 8–3 ret." or "Walkover". */
+export function resultText(match: TMatch): string {
+  if (match.walkover) return "Walkover";
+  const games = match.scores.map((s) => `${s[0]}–${s[1]}`).join("  ");
+  return match.retired ? `${games}${games ? "  " : ""}ret.` : games;
+}
+
+export const groupName = (group: number): string => `Group ${String.fromCharCode(65 + group)}`;
 
 export interface Tournament {
   id: string;
@@ -124,7 +166,10 @@ export type TCommand =
   | { t: "addEntry"; eventId: string; players: string[]; seed: number | null }
   | { t: "updateEntry"; eventId: string; id: string; seed: number | null }
   | { t: "removeEntry"; eventId: string; id: string }
-  | { t: "draw"; eventId: string; type: DrawType }
+  /** `groups` splits a round robin into that many groups. */
+  | { t: "draw"; eventId: string; type: DrawType; groups?: number }
+  /** Makes a knockout event from a finished round robin: the top `advance` of each group go through. */
+  | { t: "playoff"; eventId: string; advance: number }
   | { t: "clearDraw"; eventId: string }
   | ImportDraw
   | { t: "schedule"; matchId: string; court: number | null; time: string }
@@ -142,6 +187,11 @@ export type TCommand =
   | { t: "finish"; matchId: string }
   | { t: "result"; matchId: string; scores: [number, number][] }
   | { t: "walkover"; matchId: string; winner: Side }
+  /** Ends a match because the other side retired. The score stands as it is;
+   *  for a match not scored here, `scores` gives how it stood. */
+  | { t: "retire"; matchId: string; winner: Side; scores?: [number, number][] }
+  /** Scoresheet details; anything left out is not changed. */
+  | ({ t: "officials"; matchId: string } & Partial<Officials>)
   | { t: "reopen"; matchId: string };
 
 /** One position in the first round of an imported bracket; null is a bye. */
@@ -218,7 +268,9 @@ export function eventMatches(doc: Tournament, eventId: string): TMatch[] {
 export function roundName(doc: Tournament, match: TMatch): string {
   if (match.label) return match.label;
   const event = doc.events.find((e) => e.id === match.eventId);
-  if (event?.draw !== "knockout") return `Round ${match.round}`;
+  if (event?.draw !== "knockout") {
+    return match.group === undefined ? `Round ${match.round}` : `${groupName(match.group)} · Round ${match.round}`;
+  }
   const inRound = doc.matches.filter((m) => m.eventId === match.eventId && m.round === match.round).length;
   if (inRound === 1) return "Final";
   if (inRound === 2) return "Semi-final";
@@ -362,7 +414,7 @@ export interface BracketSide {
 export type PanelView =
   | { kind: "versus"; match: Match }
   | { kind: "next"; match: Match; court: number | null }
-  | { kind: "result"; match: Match; winner: Side; walkover: boolean }
+  | { kind: "result"; match: Match; winner: Side; walkover: boolean; retired: boolean }
   | {
       kind: "bracket";
       title: string;
@@ -456,7 +508,7 @@ export function resolvePanel(doc: Tournament, panel: Panel | null): PanelView | 
   if (panel.kind === "versus") return { kind: "versus", match: toScoringMatch(doc, m) };
   if (panel.kind === "next") return { kind: "next", match: toScoringMatch(doc, m), court: m.court };
   if (m.status !== "done" || m.winner === null) return null;
-  return { kind: "result", match: toScoringMatch(doc, m), winner: m.winner, walkover: m.walkover };
+  return { kind: "result", match: toScoringMatch(doc, m), winner: m.winner, walkover: m.walkover, retired: !!m.retired };
 }
 
 export interface Standing {
@@ -470,12 +522,13 @@ export interface Standing {
   pointsAgainst: number;
 }
 
-/** Round-robin table, ordered by wins, then game difference, then point difference. */
-export function standings(doc: Tournament, eventId: string): Standing[] {
+/** Round-robin table, ordered by wins, then game difference, then point
+ *  difference. With `group`, the table of that group alone. */
+export function standings(doc: Tournament, eventId: string, group?: number): Standing[] {
   const event = doc.events.find((e) => e.id === eventId);
   if (!event) return [];
   const table = new Map<string, Standing>(
-    event.entries.map((e) => [
+    event.entries.filter((e) => group === undefined || (e.group ?? 0) === group).map((e) => [
       e.id,
       { entryId: e.id, played: 0, won: 0, lost: 0, gamesFor: 0, gamesAgainst: 0, pointsFor: 0, pointsAgainst: 0 },
     ]),
@@ -649,9 +702,9 @@ function settleByes(matches: TMatch[]): void {
   }
 }
 
-function roundRobinMatches(event: TEvent): TMatch[] {
+function roundRobinMatches(eventId: string, entryIds: string[]): TMatch[] {
   // Circle method: fix the first entry and rotate the rest each round.
-  const ids: (string | null)[] = event.entries.map((e) => e.id);
+  const ids: (string | null)[] = [...entryIds];
   if (ids.length % 2 === 1) ids.push(null);
   const n = ids.length;
   const matches: TMatch[] = [];
@@ -660,11 +713,46 @@ function roundRobinMatches(event: TEvent): TMatch[] {
     for (let i = 0; i < n / 2; i++) {
       const a = ids[i]!;
       const b = ids[n - 1 - i]!;
-      if (a && b) matches.push(blankMatch(event.id, round, index++, [a, b]));
+      if (a && b) matches.push(blankMatch(eventId, round, index++, [a, b]));
     }
     ids.splice(1, 0, ids.pop()!);
   }
   return matches;
+}
+
+/** Draws a round robin in several groups. Seeds are spread across the groups
+ *  in a snake (1 to A, 2 to B, 3 to B, 4 to A…), the rest by lot. */
+function groupedMatches(event: TEvent, groups: number, random: () => number): TMatch[] {
+  const seeded = event.entries.filter((e) => e.seed !== null).sort((a, b) => a.seed! - b.seed!);
+  const ranked = [...seeded, ...shuffled(event.entries.filter((e) => e.seed === null), random)];
+  ranked.forEach((entry, i) => {
+    const pos = i % groups;
+    entry.group = Math.floor(i / groups) % 2 === 0 ? pos : groups - 1 - pos;
+  });
+  const matches: TMatch[] = [];
+  for (let g = 0; g < groups; g++) {
+    const inGroup = roundRobinMatches(event.id, ranked.filter((e) => e.group === g).map((e) => e.id));
+    for (const m of inGroup) m.group = g;
+    matches.push(...inGroup);
+  }
+  // Positions within a round run across the groups, so each stays unique.
+  const next = new Map<number, number>();
+  for (const m of matches) {
+    m.index = next.get(m.round) ?? 0;
+    next.set(m.round, m.index + 1);
+  }
+  return matches;
+}
+
+/** How many groups an event's round robin has. */
+export function groupCount(event: TEvent): number {
+  return event.draw === "roundrobin" ? Math.max(1, event.groups ?? 1) : 0;
+}
+
+/** Whether a round robin is played out, so its places are final. */
+export function groupsFinished(doc: Tournament, event: TEvent): boolean {
+  const matches = doc.matches.filter((m) => m.eventId === event.id);
+  return event.draw === "roundrobin" && matches.length > 0 && matches.every((m) => m.status === "done");
 }
 
 /** In a knockout, moves a finished match's winner into the next round. */
@@ -704,13 +792,15 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
   const queueEnd = (court: number): number =>
     Math.max(-1, ...doc.matches.filter((o) => o.court === court && o.status === "scheduled").map((o) => o.order ?? -1)) + 1;
 
-  const complete = (m: TMatch, winner: Side, scores: [number, number][], walkover: boolean) => {
+  const complete = (m: TMatch, winner: Side, scores: [number, number][], walkover: boolean, retired = false) => {
     m.status = "done";
     m.warmup = false;
     delete m.order;
     m.winner = winner;
     m.scores = scores;
     m.walkover = walkover;
+    if (retired) m.retired = true;
+    else delete m.retired;
     m.finishedAt = env.now();
     if (isKnockout(m)) advance(doc.matches, m);
     fillQualifiers(doc);
@@ -857,9 +947,55 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
       if (command.type !== "knockout" && command.type !== "roundrobin") return refuse("Unknown draw type.");
       if (ev.entries.length < 2) return refuse("At least two entries are needed to make a draw.");
       if (started(ev.id)) return refuse("Matches have already been played in this event.");
+      const groups = command.type === "roundrobin" ? Math.max(1, Math.trunc(Number(command.groups)) || 1) : 1;
+      if (groups > 1 && ev.entries.length < groups * 2) {
+        return refuse(`${groups} groups need at least ${groups * 2} entries.`);
+      }
       doc.matches = doc.matches.filter((m) => m.eventId !== ev.id);
       ev.draw = command.type;
-      doc.matches.push(...(command.type === "knockout" ? knockoutMatches(ev, env.random) : roundRobinMatches(ev)));
+      delete ev.groups;
+      for (const entry of ev.entries) delete entry.group;
+      if (command.type === "knockout") doc.matches.push(...knockoutMatches(ev, env.random));
+      else if (groups === 1) doc.matches.push(...roundRobinMatches(ev.id, ev.entries.map((e) => e.id)));
+      else {
+        ev.groups = groups;
+        doc.matches.push(...groupedMatches(ev, groups, env.random));
+      }
+      return done();
+    }
+    case "playoff": {
+      const ev = event(command.eventId);
+      if (!ev || ev.draw !== "roundrobin") return refuse("Only a round robin can lead to a playoff.");
+      if (!groupsFinished(doc, ev)) return refuse("Finish all the group matches first.");
+      const source = `playoff:${ev.id}`;
+      if (doc.events.some((e) => e.source === source)) {
+        return refuse("The playoff for this event has already been made. Delete it to make it again.");
+      }
+      const groups = groupCount(ev);
+      const advance = Math.max(1, Math.min(4, Math.trunc(Number(command.advance)) || 1));
+      const playoff: TEvent = {
+        id: newId(),
+        name: text(`${ev.name} Playoff`, 60),
+        type: ev.type,
+        format: { ...ev.format },
+        draw: "knockout",
+        entries: [],
+        source,
+      };
+      for (let g = 0; g < groups; g++) {
+        standings(doc, ev.id, groups > 1 ? g : undefined)
+          .slice(0, advance)
+          .forEach((row, place) => {
+            const entry = findEntry(doc, row.entryId)!;
+            // Group winners are seeded first; runners-up are seeded so that
+            // nobody meets the other qualifier from their own group straight away.
+            const within = place % 2 === 0 ? g + 1 : groups - ((g + 1) % groups);
+            playoff.entries.push({ id: newId(), players: [...entry.players], seed: place * groups + within });
+          });
+      }
+      if (playoff.entries.length < 2) return refuse("A playoff needs at least two players to go through.");
+      doc.events.push(playoff);
+      doc.matches.push(...knockoutMatches(playoff, env.random));
       return done();
     }
     case "clearDraw": {
@@ -868,6 +1004,8 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
       if (started(ev.id)) return refuse("Matches have already been played in this event.");
       doc.matches = doc.matches.filter((m) => m.eventId !== ev.id);
       ev.draw = null;
+      delete ev.groups;
+      for (const entry of ev.entries) delete entry.group;
       return done();
     }
 
@@ -988,6 +1126,7 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
       m.status = "live";
       // A match that already has a score is being resumed, not warmed up for.
       m.warmup = m.actions.length === 0;
+      if (!m.warmup) m.startedAt ??= env.now();
       delete m.order;
       return done();
     }
@@ -998,7 +1137,40 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
       if (!m.warmup) return { doc: input };
       m.warmup = false;
       m.lastActionAt = env.now();
+      m.startedAt = m.lastActionAt;
       return done(m.id);
+    }
+    case "officials": {
+      const m = match(command.matchId);
+      if (!m) return refuse("Match not found.");
+      if (command.umpire !== undefined) m.umpire = text(command.umpire, 60);
+      if (command.serviceJudge !== undefined) m.serviceJudge = text(command.serviceJudge, 60);
+      if (command.lineJudges !== undefined) m.lineJudges = text(command.lineJudges, 160);
+      if (command.shuttles !== undefined) m.shuttles = Math.max(0, Math.min(99, Math.trunc(Number(command.shuttles)) || 0));
+      return done(m.id);
+    }
+    case "retire": {
+      const m = match(command.matchId);
+      if (!m) return refuse("Match not found.");
+      if (m.status === "done") return refuse("This match already has a result.");
+      if (!m.sides[0] || !m.sides[1]) return refuse("Both sides are not known yet.");
+      if (command.winner !== 0 && command.winner !== 1) return refuse("Choose who retired.");
+      let actions = m.actions;
+      if (command.scores) {
+        const typed = command.scores
+          .map((s): [number, number] => [Math.trunc(Number(s?.[0])) || 0, Math.trunc(Number(s?.[1])) || 0])
+          .filter((s) => s[0] + s[1] > 0);
+        actions = scoresToActions(typed);
+        const replayed = deriveView({ ...toScoringMatch(doc, m), actions }).games.map((g) => g.score);
+        if (JSON.stringify(replayed.filter((s) => s[0] + s[1] > 0)) !== JSON.stringify(typed)) {
+          return refuse("Enter the score as it stood when the player retired: finished games first, then the game being played.");
+        }
+      }
+      const view = deriveView({ ...toScoringMatch(doc, m), actions });
+      if (view.phase === "matchOver") return refuse("That score is a finished match. Save it as a result instead.");
+      m.actions = actions;
+      complete(m, command.winner, view.games.map((g) => g.score).filter((s) => s[0] + s[1] > 0), false, true);
+      return done();
     }
     case "score": {
       const m = match(command.matchId);
@@ -1030,6 +1202,7 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
       m.status = "live";
       m.warmup = false;
       m.winner = null;
+      delete m.retired;
       m.scores = [];
       m.finishedAt = null;
       return done();
@@ -1114,6 +1287,7 @@ export function applyTournamentCommand(input: Tournament, command: TCommand, env
       m.status = "scheduled";
       m.winner = null;
       m.walkover = false;
+      delete m.retired;
       m.scores = [];
       m.finishedAt = null;
       return done();
